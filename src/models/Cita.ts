@@ -15,6 +15,16 @@ export interface ICita extends Document {
   /** Ruta S3 de la grabación de videoconsulta (ej. s3://bucket/prefix/pipelineId/) para poder generar link de visualización */
   grabacionUrl?: string;
   motivoConsulta?: string;
+  prellenadoHCIA?: {
+    estado: 'procesando' | 'completado' | 'sin_datos' | 'fallido' | 'incompleto';
+    iniciadoEn: Date;
+    completadoEn?: Date;
+    interrogatorioId?: mongoose.Types.ObjectId;
+    modelo?: string;
+    campos?: Record<string, any>;
+    camposAnteriores?: Record<string, any>;
+    version?: number;
+  };
   motivoCancelacion?: string;
   pdfResumenUrl?: string;
   googleCalendarEventId?: string;
@@ -103,6 +113,16 @@ const CitaSchema = new Schema<ICita>(
     },
     grabacionUrl: { type: String, trim: true },
     motivoConsulta: { type: String, trim: true },
+    prellenadoHCIA: {
+      type: new Schema({
+        estado: { type: String, enum: ['procesando', 'completado', 'sin_datos', 'fallido', 'incompleto'], required: true },
+        iniciadoEn: { type: Date, required: true }, completadoEn: Date,
+        interrogatorioId: { type: Schema.Types.ObjectId, ref: 'Interrogatorio' },
+        modelo: String, campos: Schema.Types.Mixed, camposAnteriores: Schema.Types.Mixed, version: Number,
+      }, { _id: false }),
+      default: undefined,
+      select: false,
+    },
     pdfResumenUrl: { type: String, trim: true },
     googleCalendarEventId: { type: String, trim: true },
     outlookCalendarEventId: { type: String, trim: true },
