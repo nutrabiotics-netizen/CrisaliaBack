@@ -18,6 +18,34 @@ router.post(
   authenticate,
   authorize(UserRole.MEDICO),
   async (req: AuthRequest, res: Response) => {
+    const streaming = req.body?.stream === true;
+    const abort = new AbortController();
+    const started = Date.now();
+    let firstItemMs: number | undefined;
+    let itemCount = 0;
+    const send = (event: object) => {
+      if (!res.destroyed && !res.writableEnded) res.write(JSON.stringify(event) + '\n');
+    };
+    const complete = (result: object) => {
+      if (!streaming) return res.json(result);
+      send({ type: 'complete', result });
+      console.log('[RecomendacionIA] stream completo', { ms: Date.now() - started, firstItemMs, itemCount });
+      res.end();
+      return res;
+    };
+    const disconnected = () => { if (!res.writableEnded) abort.abort(); };
+    res.on('close', disconnected);
+    let heartbeat: ReturnType<typeof setInterval> | undefined;
+    if (streaming) {
+      res.status(200).set({
+        'Content-Type': 'application/x-ndjson; charset=utf-8',
+        'Cache-Control': 'no-store, no-transform',
+        'X-Accel-Buffering': 'no',
+      });
+      res.flushHeaders();
+      send({ type: 'start' });
+      heartbeat = setInterval(() => send({ type: 'heartbeat' }), 15000);
+    }
     try {
       const { pacienteId, transcripcion } = req.body as {
         citaId?: string;
@@ -70,13 +98,25 @@ router.post(
       }
 
       if (!inputAgent.transcripcion && !inputAgent.motivoConsulta) {
-        return res.json({ medicamentos: [], suplementos: [], habitos: [], laboratorios: [] });
+        return complete({ medicamentos: [], suplementos: [], habitos: [], laboratorios: [] });
       }
 
       let result: { medicamentos: any[]; suplementos: any[]; habitos: any[]; laboratorios: any[] };
       try {
-        result = await recomendarMedicamentosConsulta({ ...inputAgent, timeoutMs: 600000 });
+        result = await recomendarMedicamentosConsulta({ ...inputAgent, timeoutMs: 600000,
+          ...(streaming ? { signal: abort.signal, onItem: (category, item) => {
+            if (firstItemMs === undefined) {
+              firstItemMs = Date.now() - started;
+              console.log('[RecomendacionIA] primer elemento', { ms: firstItemMs, category });
+            }
+            itemCount++;
+            send({ type: 'item', category, item });
+          } } : {}),
+        });
       } catch (agentErr: any) {
+        if (abort.signal.aborted) throw agentErr;
+        // Retirar cualquier adelanto antes de usar la respuesta alternativa existente.
+        if (streaming) send({ type: 'reset' });
         console.warn('[RecomendacionIA] Agent falló, usando Claude directo como fallback:', agentErr.message);
         const partes = [
           inputAgent.pacienteNombre && `Paciente: ${inputAgent.pacienteNombre}${inputAgent.edad ? `, ${inputAgent.edad} años` : ''}`,
@@ -120,10 +160,18 @@ router.post(
         })
       );
 
-      return res.json({ ...result, laboratorios: laboratoriosEnriquecidos });
+      return complete({ ...result, laboratorios: laboratoriosEnriquecidos });
     } catch (err: any) {
       console.error('[RecomendacionIA] error:', err.message);
+      if (streaming) {
+        send({ type: 'error', message: 'No se pudieron completar las sugerencias. Vuelve a intentarlo.' });
+        res.end();
+        return res;
+      }
       return res.status(500).json({ error: err.message, medicamentos: [], suplementos: [], habitos: [], laboratorios: [] });
+    } finally {
+      if (heartbeat) clearInterval(heartbeat);
+      res.off('close', disconnected);
     }
   }
 );

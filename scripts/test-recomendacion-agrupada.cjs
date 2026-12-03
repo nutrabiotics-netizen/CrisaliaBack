@@ -18,6 +18,12 @@ function harness(answer, events = []) {
     } },
   };
   new Function('require', 'module', 'exports', 'console', 'process', compiled.outputText)(id => {
+    if (id === './recomendacionStream') {
+      const m = { exports: {} };
+      const output = ts.transpileModule(fs.readFileSync(path.join(__dirname, '../src/services/ai/recomendacionStream.ts'), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } });
+      new Function('module', 'exports', output.outputText)(m, m.exports);
+      return m.exports;
+    }
     assert.equal(id, '@aws-sdk/client-bedrock-agent-runtime'); return sdk;
   }, mod, mod.exports, { log() {}, warn() {}, error() {} }, { env: {} });
   return { service: mod.exports, calls };

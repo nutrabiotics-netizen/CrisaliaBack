@@ -16,6 +16,7 @@
 
 import { BedrockAgentRuntimeClient, InvokeAgentCommand } from '@aws-sdk/client-bedrock-agent-runtime';
 import type { TracePart } from '@aws-sdk/client-bedrock-agent-runtime';
+import { LectorRecomendaciones, type CategoriaRecomendacion, type ItemRecomendacion } from './recomendacionStream';
 
 const AGENT_ID = (process.env.CRISAL_AGENT_ID || 'YY3KJX4H78').trim();
 const AGENT_ALIAS = (process.env.CRISAL_AGENT_ALIAS || 'TBGVLCOKOG').trim();
@@ -95,6 +96,9 @@ export interface CrisaliaAgentOptions {
   onActionGroupOutput?: (actionGroupName: string, text: string) => void;
   /** Contexto de ejecución que Bedrock entrega directamente a las Lambdas. */
   sessionAttributes?: Record<string, string>;
+  /** Solo para consumidores capaces de validar y entregar objetos completos. */
+  onTextChunk?: (text: string) => void;
+  signal?: AbortSignal;
 }
 
 /** Lista explícita de campos: nunca registrar prompts, respuestas, parámetros ni razonamiento. */
@@ -166,6 +170,9 @@ export async function invokeCrisaliaAgent(
   const timeoutMs = opts.timeoutMs ?? 45000;
   const abort = new AbortController();
   const timer = setTimeout(() => abort.abort(), timeoutMs);
+  const cancel = () => abort.abort();
+  opts.signal?.addEventListener('abort', cancel, { once: true });
+  if (opts.signal?.aborted) abort.abort();
 
   try {
     const command = new InvokeAgentCommand({
@@ -174,15 +181,19 @@ export async function invokeCrisaliaAgent(
       sessionId,
       inputText: prompt,
       enableTrace,
+      ...(opts.onTextChunk ? { streamingConfigurations: { streamFinalResponse: true } } : {}),
       ...(opts.sessionAttributes ? { sessionState: { sessionAttributes: opts.sessionAttributes } } : {}),
     });
 
     const response = await client.send(command, { abortSignal: abort.signal });
     const chunks: string[] = [];
+    const decoder = new TextDecoder();
     const actionsByTrace = new Map<string, string[]>();
 
     if (response.completion) {
       for await (const event of response.completion) {
+        const failure = Object.entries(event).find(([key, value]) => key.endsWith('Exception') && value);
+        if (failure) throw Object.assign(new Error('Bedrock interrumpió la respuesta'), { name: failure[0] });
         if (enableTrace && event.trace) {
           if (opts.onActionGroupOutput && event.trace.agentId === AGENT_ID) {
             const trace = event.trace.trace?.orchestrationTrace;
@@ -215,11 +226,15 @@ export async function invokeCrisaliaAgent(
           }
         }
         if (event.chunk?.bytes) {
-          chunks.push(new TextDecoder().decode(event.chunk.bytes));
+          const text = decoder.decode(event.chunk.bytes, { stream: true });
+          chunks.push(text);
+          if (text) opts.onTextChunk?.(text);
         }
       }
     }
 
+    const tail = decoder.decode();
+    if (tail) { chunks.push(tail); opts.onTextChunk?.(tail); }
     clearTimeout(timer);
     const raw = chunks.join('');
     const limpio = limpiarRespuestaAgente(raw);
@@ -246,6 +261,9 @@ export async function invokeCrisaliaAgent(
       agentAlias: AGENT_ALIAS
     });
     throw err;
+  } finally {
+    clearTimeout(timer);
+    opts.signal?.removeEventListener('abort', cancel);
   }
 }
 
@@ -553,6 +571,8 @@ export async function recomendarMedicamentosConsulta(input: {
   sistemasComprometidos?: string;
   transcripcion?: string;
   timeoutMs?: number;
+  signal?: AbortSignal;
+  onItem?: (category: CategoriaRecomendacion, item: ItemRecomendacion) => void;
 }): Promise<{ medicamentos: any[]; suplementos: any[]; habitos: any[]; laboratorios: any[] }> {
   const partes: string[] = [];
   if (input.pacienteNombre) partes.push(`Paciente: ${input.pacienteNombre}${input.edad ? `, ${input.edad} años` : ''}${input.sexo ? `, sexo: ${input.sexo}` : ''}`);
@@ -597,17 +617,37 @@ Devuelve EXCLUSIVAMENTE un JSON válido sin markdown:
     {"nombre":"...","codigoCups":"código CUPS Colombia si lo conoces, ej: 902336","tipo":"laboratorio|imagenologia|otro","indicacion":"...","prioridad":"urgente|rutina"}
   ]
 }
-NUNCA incluyas texto fuera del JSON. NUNCA escribas en inglés ni comentarios meta.`;
+NUNCA incluyas texto fuera del JSON. NUNCA escribas en inglés ni comentarios meta.
+${input.onItem ? 'ENTREGA PROGRESIVA: escribe las claves en este orden: medicamentos, suplementos, habitos, laboratorios. Termina todos los campos y alertas de cada objeto antes de pasar al siguiente. No repitas claves ni productos. Conserva las verificaciones y exclusiones anteriores. Si la plantilla interna de Bedrock exige etiquetas answer para transportar la respuesta, respétalas; dentro de ellas escribe exclusivamente el JSON, sin preámbulos ni bloques Markdown.' : ''}`;
 
   const normalizarProducto = (nombre: string) => nombre.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').trim().replace(/\s+/g, ' ').toUpperCase();
   const productosExcluidos = new Set<string>();
+  const productosEvaluados = new Set<string>();
+  let academicoRecibido = false;
+  let terapeuticoCompleto = false;
+  const lector = input.onItem ? new LectorRecomendaciones((category, item) => {
+    // Las fichas crudas no se publican: solo la síntesis posterior a ambas herramientas.
+    if (!academicoRecibido || !terapeuticoCompleto) return;
+    if (category === 'medicamentos' || category === 'suplementos') {
+      const name = normalizarProducto(item.nombre);
+      if (!productosEvaluados.has(name) || productosExcluidos.has(name)) return;
+    }
+    input.onItem!(category, item);
+  }) : undefined;
   const raw = await invokeCrisaliaAgent(prompt, {
     sessionId: `meds-1-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
     timeoutMs: input.timeoutMs ?? 600000,
+    signal: input.signal,
+    ...(lector ? { onTextChunk: (chunk: string) => lector.push(chunk) } : {}),
     enableTrace: true,
     sessionAttributes: { crisalia_therapeutic_mode: 'seleccion_y_fichas_v1' },
     onActionGroupOutput: (action, text) => {
+      if (action === 'AgenteAcademico' && text.trim()) academicoRecibido = true;
       if (action !== 'LLamarAgenteTerapeutico') return;
+      if (text.includes('[EVALUACION_TERAPEUTICA_AGRUPADA_COMPLETA_V1]')) terapeuticoCompleto = true;
+      for (const match of text.matchAll(/^\s*(?:✅|⚠️)\s+\*\*([^*\r\n]+)\*\*\s*:/gm)) {
+        productosEvaluados.add(normalizarProducto(match[1]));
+      }
       // El estado emitido por la herramienta prevalece sobre la síntesis del modelo.
       // Una exclusión se conserva aunque otra llamada posterior mencione el producto.
       for (const match of text.matchAll(/^\s*(?:⛔|📋)\s+\*\*([^*\r\n]+)\*\*\s*:/gm)) {
@@ -616,16 +656,21 @@ NUNCA incluyas texto fuera del JSON. NUNCA escribas en inglés ni comentarios me
     },
   });
 
+  // Una cola cortada o un JSON inválido nunca se confirman como respuesta completa.
+  const resultadoProgresivo = lector?.finish();
+
   try {
     // Extraer JSON: buscar primer { y último } ignorando texto previo o markdown
     const start = raw.indexOf('{');
     const end   = raw.lastIndexOf('}');
     if (start === -1 || end === -1 || end <= start) return { medicamentos: [], suplementos: [], habitos: [], laboratorios: [] };
     const jsonStr = raw.slice(start, end + 1);
-    const parsed = JSON.parse(jsonStr);
+    const parsed = resultadoProgresivo || JSON.parse(jsonStr);
     let excludedCount = 0;
     const filtrarProductos = (value: unknown) => Array.isArray(value) ? value.filter(producto => {
-      const excluded = typeof producto?.nombre === 'string' && productosExcluidos.has(normalizarProducto(producto.nombre));
+      const name = typeof producto?.nombre === 'string' ? normalizarProducto(producto.nombre) : '';
+      const excluded = productosExcluidos.has(name)
+        || (!!lector && (!academicoRecibido || !terapeuticoCompleto || !productosEvaluados.has(name)));
       if (excluded) excludedCount++;
       return !excluded;
     }) : [];
