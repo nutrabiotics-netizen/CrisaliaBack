@@ -1,0 +1,27 @@
+{
+  "revisadoEn": "2026-12-03",
+  "alcance": "Clasificación documental para Colombia. No acredita vigencia comercial ni autoriza una indicación clínica.",
+  "productos": [
+    {
+      "nombre": "A-LIPOR",
+      "aliases": ["A_LIPOR_IV", "A-LIPOR IV", "ALIPOR_PO", "A-LIPOR P.O", "A-LIPOR PO"],
+      "categoria": "MEDICAMENTOS",
+      "fuente": "https://www.invima.gov.co/biblioteca/preview/145673#page=48",
+      "evidencia": "INVIMA identifica A-LIPOR como medicamento; el catálogo local identifica la presentación oral como MEDICAMENTOS."
+    },
+    {
+      "nombre": "BLUESSENS",
+      "aliases": [],
+      "categoria": "MEDICAMENTOS",
+      "fuente": "https://nutracademia.com/wp-content/uploads/2022/02/5-Bluessens.pdf",
+      "evidencia": "La descripción del fabricante identifica la fórmula como medicamento e inyectable intravenoso."
+    },
+    {
+      "nombre": "NEURESSENS",
+      "aliases": [],
+      "categoria": "SUPLEMENTO DIETARIO",
+      "fuente": "https://nutracademia.com/wp-content/uploads/2023/07/MRD-5095-Shotbook-Neuressens_baja.pdf#page=6",
+      "evidencia": "La ficha comercial identifica NEURESSENS como suplemento dietario, con registro SD2016-0003813."
+    }
+  ]
+}

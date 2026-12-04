@@ -573,6 +573,7 @@ export async function recomendarMedicamentosConsulta(input: {
   timeoutMs?: number;
   signal?: AbortSignal;
   onItem?: (category: CategoriaRecomendacion, item: ItemRecomendacion) => void;
+  instruccionesClasificacion?: string;
 }): Promise<{ medicamentos: any[]; suplementos: any[]; habitos: any[]; laboratorios: any[] }> {
   const partes: string[] = [];
   if (input.pacienteNombre) partes.push(`Paciente: ${input.pacienteNombre}${input.edad ? `, ${input.edad} años` : ''}${input.sexo ? `, sexo: ${input.sexo}` : ''}`);
@@ -596,6 +597,8 @@ Tu tarea: basándote en el cuadro clínico completo del paciente, recomienda al 
 El médico DECIDE qué prescribir — tú solo recomiendas con base clínica.
 
 ${INSTRUCCIONES_CONCENTRACION_RECOMENDACIONES}
+
+${input.instruccionesClasificacion || ''}
 
 CONTEXTO CLÍNICO DEL PACIENTE:
 ${partes.join('\n') || '(sin datos de preconsulta)'}

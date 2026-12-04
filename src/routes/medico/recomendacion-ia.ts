@@ -6,6 +6,7 @@ import { invokeBedrockText } from '../../services/ai/bedrockTextService';
 import Interrogatorio from '../../models/Interrogatorio';
 import Paciente from '../../models/Paciente';
 import Cups2026 from '../../models/Cups2026';
+import { cargarClasificadorProductos } from '../../services/ai/catalogoClasificacionService';
 
 const MEDS_FALLBACK_SYSTEM = `Eres un asistente clínico de apoyo al médico. Basándote en el cuadro clínico, recomienda: medicamentos, suplementos/nutracéuticos, hábitos/alimentación y laboratorios/estudios.
 ${INSTRUCCIONES_CONCENTRACION_RECOMENDACIONES}
@@ -19,6 +20,7 @@ router.post(
   authorize(UserRole.MEDICO),
   async (req: AuthRequest, res: Response) => {
     const streaming = req.body?.stream === true;
+    const admitePendientes = req.body?.clasificacionCatalogo === 1;
     const abort = new AbortController();
     const started = Date.now();
     let firstItemMs: number | undefined;
@@ -101,16 +103,22 @@ router.post(
         return complete({ medicamentos: [], suplementos: [], habitos: [], laboratorios: [] });
       }
 
+      const clasificador = await cargarClasificadorProductos();
+      inputAgent.instruccionesClasificacion = clasificador.instrucciones;
       let result: { medicamentos: any[]; suplementos: any[]; habitos: any[]; laboratorios: any[] };
       try {
         result = await recomendarMedicamentosConsulta({ ...inputAgent, timeoutMs: 600000,
           ...(streaming ? { signal: abort.signal, onItem: (category, item) => {
+            const entrega = category === 'medicamentos' || category === 'suplementos'
+              ? clasificador.clasificar(item) : { category, item };
+            // Las pestañas anteriores no conocen esta categoría adicional.
+            if (entrega.category === 'pendientesClasificacion' && !admitePendientes) return;
             if (firstItemMs === undefined) {
               firstItemMs = Date.now() - started;
-              console.log('[RecomendacionIA] primer elemento', { ms: firstItemMs, category });
+              console.log('[RecomendacionIA] primer elemento', { ms: firstItemMs, category: entrega.category });
             }
             itemCount++;
-            send({ type: 'item', category, item });
+            send({ type: 'item', ...entrega });
           } } : {}),
         });
       } catch (agentErr: any) {
@@ -160,7 +168,12 @@ router.post(
         })
       );
 
-      return complete({ ...result, laboratorios: laboratoriosEnriquecidos });
+      const clasificado = clasificador.resultado({ ...result, laboratorios: laboratoriosEnriquecidos });
+      console.log('[RecomendacionIA] categorias verificadas', {
+        medicamentos: clasificado.medicamentos.length, suplementos: clasificado.suplementos.length,
+        pendientes: clasificado.pendientesClasificacion?.length || 0,
+      });
+      return complete(clasificado);
     } catch (err: any) {
       console.error('[RecomendacionIA] error:', err.message);
       if (streaming) {
