@@ -55,6 +55,7 @@ export interface EstadoFase1 {
   preguntas: PreguntaFase1[];
   historial: { rol: 'usuario' | 'ia'; texto: string; opcionesRespondidas?: OpcionesRespondidas }[];
   ultimaRespuesta?: Record<string, any>;
+  borradorSintomas?: import('./sintomasConversacion').BorradorSintomas;
   turnos: { id: string; respuesta: Record<string, any> }[];
   ciuoCandidatos?: { codigo: string; nombre: string }[];
   confirmada?: boolean;

@@ -9,6 +9,9 @@ export interface IInterrogatorio extends Document {
   fase1?: import('../services/ai/fase1Flow').EstadoFase1;
   fase2?: import('../services/ai/fase2Flow').EstadoFase2;
   fase2Generacion?: number;
+  rdaVersion?: number;
+  rdaUltimaCorreccion?: { questionId: string; version: number };
+  rdaCorreccionPendiente?: { questionId: string; proyeccionAnterior: Record<string, any> };
   fase2Reinicio?: { requestId: string; pendiente: boolean; generacion: number };
   fase2Operacion?: { token: string; requestId: string; venceEn: Date; preparandoExamenes?: boolean; contextoRDA?: string; reiniciando?: boolean };
   observacionesIA?: string[];
@@ -84,6 +87,9 @@ const InterrogatorioSchema = new Schema<IInterrogatorio>(
     fase1: { type: Schema.Types.Mixed },
     fase2: { type: Schema.Types.Mixed },
     fase2Generacion: Number,
+    rdaVersion: Number,
+    rdaUltimaCorreccion: { type: Schema.Types.Mixed },
+    rdaCorreccionPendiente: { type: Schema.Types.Mixed },
     fase2Reinicio: { type: Schema.Types.Mixed },
     fase2Operacion: { type: Schema.Types.Mixed },
     observacionesIA: {

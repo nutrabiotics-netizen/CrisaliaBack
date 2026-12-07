@@ -8,6 +8,7 @@ import { filtroOposicionRDA, quitarOposicionLegacy, completarPreguntasRDA, fecha
 import { cancelarPreparacionFase2 } from './fase2Controller';
 import { filtroGeneracionFase2, generacionFase2, solicitudDeGeneracionActual } from '../../services/paciente/reinicioFase2Flow';
 import { crearOpcionesRespondidas } from '../../services/ai/fase1Flow';
+import { proyeccionPreguntaRDA, corregirProyeccionRDA, confirmacionCorreccionRDA } from '../../services/paciente/preguntasRDAFlow';
 
 async function obtenerDocumento(req: AuthRequest) {
   if (!req.userId) throw new AppError('No autenticado', 401);
@@ -24,15 +25,25 @@ async function sincronizarRDA(doc: Awaited<ReturnType<typeof obtenerDocumento>>)
   try {
     const inicial = await guardarRDAInicial(doc);
     if (!inicial || inicial.estado === 'transmitido' || inicial.activo === false) return;
-    const cambios = completarPreguntasRDA(inicial.seccionInterrogatorioPrincipal || {}, doc.respuestas || {}, doc._id);
-    if (!Object.keys(cambios).length) return;
+    const actual = inicial.seccionInterrogatorioPrincipal || {};
+    const pendiente = doc.rdaCorreccionPendiente;
+    const correccion = pendiente ? corregirProyeccionRDA(actual, pendiente.proyeccionAnterior,
+      proyeccionPreguntaRDA(pendiente.questionId, doc.respuestas || {}, doc._id)) : { set: {}, unset: {} };
+    const cambios = { ...completarPreguntasRDA(actual, doc.respuestas || {}, doc._id), ...correccion.set };
+    const quitar = Object.fromEntries(Object.keys(correccion.unset).map(k => [`seccionInterrogatorioPrincipal.${k}`, 1]));
+    if (!Object.keys(cambios).length && !Object.keys(quitar).length && !pendiente) return;
     const campos = Object.fromEntries(Object.entries(cambios).map(([k, v]) => [`seccionInterrogatorioPrincipal.${k}`, v]));
     // No sobrescribir un RDA transmitido ni datos registrados por el médico durante la lectura.
-    await RegistroRDA.findOneAndUpdate({ _id: inicial._id, pacienteId: doc.pacienteId, estado: { $ne: 'transmitido' }, activo: { $ne: false },
+    const sincronizado = await RegistroRDA.findOneAndUpdate({ _id: inicial._id, pacienteId: doc.pacienteId, estado: { $ne: 'transmitido' }, activo: { $ne: false },
       ...(generacionFase2(doc) > 0 ? { generacionPruebasFase2: generacionFase2(doc) }
         : { $or: [{ generacionPruebasFase2: { $exists: false } }, { generacionPruebasFase2: 0 }] }),
       ...filtroOposicionRDA(inicial.seccionInterrogatorioPrincipal || {}) },
-      { $set: campos, $unset: quitarOposicionLegacy(inicial.seccionInterrogatorioPrincipal || {}) }, { new: true, runValidators: true }).lean();
+      { $set: campos, $unset: { ...quitarOposicionLegacy(actual), ...quitar } }, { new: true, runValidators: true }).lean();
+    if (pendiente) {
+      if (!sincronizado) throw Error('El RDA cambió durante la corrección');
+      await Interrogatorio.updateOne({ _id: doc._id, pacienteId: doc.pacienteId, ...filtroGeneracionFase2(doc), rdaVersion: doc.rdaVersion },
+        { $unset: { rdaCorreccionPendiente: 1 } });
+    }
   } catch {
     throw new AppError('Tu respuesta está guardada en la entrevista, pero falta actualizar el RDA. Reintenta para completar el guardado.', 503);
   }
@@ -81,10 +92,10 @@ const presentar = (respuestas: Record<string, any>) => {
 export const obtenerPreguntasRDA = async (req: AuthRequest, res: Response): Promise<void> => {
   try {
     const doc = await obtenerDocumento(req);
-    if (doc.estado === 'completado') { res.json({ success: true, data: { ...presentar(doc.respuestas || {}), completo: true, pregunta: null, generacion: generacionFase2(doc) } }); return; }
+    if (doc.estado === 'completado') { res.json({ success: true, data: { ...presentar(doc.respuestas || {}), completo: true, pregunta: null, version: doc.rdaVersion || 0, generacion: generacionFase2(doc) } }); return; }
     await sincronizarRDA(doc);
     const preparacionRDA = await actualizarPreparacionRDA(doc);
-    res.json({ success: true, data: { ...presentar(doc.respuestas || {}), preparacionRDA, generacion: generacionFase2(doc) } });
+    res.json({ success: true, data: { ...presentar(doc.respuestas || {}), preparacionRDA, version: doc.rdaVersion || 0, generacion: generacionFase2(doc) } });
   } catch (error: any) { handleError(error, res); }
 };
 
@@ -93,21 +104,54 @@ export const responderPreguntaRDA = async (req: AuthRequest, res: Response): Pro
     let doc = await obtenerDocumento(req);
     if (doc.estado === 'completado') throw new AppError('La entrevista ya está completada.', 409);
     if (!solicitudDeGeneracionActual(doc, req.body.generacion)) throw new AppError('La entrevista fue reiniciada. Recarga para continuar.', 409);
-    const { questionId, valorRespuesta, requestId } = req.body;
+    const { questionId, valorRespuesta, requestId, accion, version, questionIdActual, mensajeUsuario } = req.body;
+    if (accion !== undefined && !['responder', 'editar'].includes(accion)) throw new AppError('Acción RDA inválida.', 400);
+    const editando = accion === 'editar';
     const pregunta = preguntasRDAParaRespuestas(doc.respuestas || {}).find(p => p.id === questionId);
     const valor = pregunta ? normalizarRespuestaRDA(pregunta, valorRespuesta) : undefined;
     if (!pregunta || valor === undefined || typeof requestId !== 'string' || !requestId || requestId.length > 100) throw new AppError('Responde la pregunta RDA con un valor válido.', 400);
     const previo = doc.respuestas?.[pregunta.id];
-    if (previo) {
+    const repetido = previo?.requestId === requestId && JSON.stringify(previo.valor) === JSON.stringify(valor);
+    if (editando && !repetido) {
+      if (!respuestaRDAValida(pregunta, doc.respuestas || {}) || !Number.isSafeInteger(version) || version !== (doc.rdaVersion || 0)
+        || !siguientePreguntaRDA(doc.respuestas || {}) || questionIdActual !== siguientePreguntaRDA(doc.respuestas || {})?.id) {
+        throw new AppError('La pregunta cambió. Recarga antes de corregir la respuesta.', 409);
+      }
+      if (typeof mensajeUsuario !== 'string' || !mensajeUsuario.trim() || mensajeUsuario.length > 8001) throw new AppError('Indica la corrección que quieres guardar.', 400);
+      // Terminar una sincronización anterior antes de sustituir su comprobante.
+      if (doc.rdaCorreccionPendiente) await sincronizarRDA(doc);
+      const respondidoEn = new Date().toISOString();
+      const opcionesRespondidas = crearOpcionesRespondidas(pregunta, valor);
+      const quitar: Record<string, 1> = {};
+      if (pregunta.id === 'rda_factores_riesgo') {
+        for (const p of preguntasRDAParaRespuestas(doc.respuestas || {})) {
+          if (p.id.startsWith('rda_factor_detalle_') && !(valor as string[]).includes(p.id.slice(-2))) quitar[`respuestas.${p.id}`] = 1;
+        }
+      }
+      const guardado = await Interrogatorio.findOneAndUpdate({ _id: doc._id, pacienteId: req.userId, estado: { $ne: 'completado' },
+        ...filtroGeneracionFase2(doc), 'fase2Reinicio.pendiente': { $ne: true }, 'fase1.confirmada': true,
+        rdaVersion: doc.rdaVersion === undefined ? { $exists: false } : doc.rdaVersion }, {
+        $set: { rdaVersion: (doc.rdaVersion || 0) + 1,
+          rdaUltimaCorreccion: { questionId, version: (doc.rdaVersion || 0) + 1 },
+          rdaCorreccionPendiente: { questionId, proyeccionAnterior: proyeccionPreguntaRDA(questionId, doc.respuestas || {}, doc._id) },
+          [`respuestas.${pregunta.id}`]: { valor, etiqueta: etiquetaRespuestaRDA(pregunta, valor), respondidoEn, fechaRespuesta: fechaRespuestaRDA(respondidoEn), requestId, opcionesRespondidas } },
+        $unset: quitar,
+        $push: { 'respuestas.historialChat': { $each: [{ rol: 'usuario', texto: mensajeUsuario.trim() },
+          { rol: 'ia', texto: `Respuesta corregida: ${pregunta.text}\n${etiquetaRespuestaRDA(pregunta, valor)}`, opcionesRespondidas }] } },
+      }, { new: true, runValidators: true }).lean();
+      if (!guardado) throw new AppError('La entrevista cambió mientras guardábamos la corrección. Reintenta.', 409);
+      doc = guardado;
+    } else if (previo) {
       if (JSON.stringify(previo.valor) !== JSON.stringify(valor)) throw new AppError('Esta pregunta ya fue respondida. Recarga para continuar.', 409);
     } else {
+      if (version !== undefined && version !== (doc.rdaVersion || 0)) throw new AppError('La pregunta cambió. Recarga para continuar.', 409);
       if (siguientePreguntaRDA(doc.respuestas || {})?.id !== pregunta.id) throw new AppError('Responde primero la pregunta RDA pendiente.', 409);
       const respondidoEn = new Date().toISOString();
       const opcionesRespondidas = crearOpcionesRespondidas(pregunta, valor);
       const guardado = await Interrogatorio.findOneAndUpdate({ _id: doc._id, pacienteId: req.userId, estado: { $ne: 'completado' }, ...filtroGeneracionFase2(doc),
         'fase2Reinicio.pendiente': { $ne: true },
-        'fase1.confirmada': true, [`respuestas.${pregunta.id}`]: { $exists: false } },
-        { $set: { [`respuestas.${pregunta.id}`]: { valor, etiqueta: etiquetaRespuestaRDA(pregunta, valor), respondidoEn, fechaRespuesta: fechaRespuestaRDA(respondidoEn), requestId, opcionesRespondidas } },
+        'fase1.confirmada': true, rdaVersion: doc.rdaVersion === undefined ? { $exists: false } : doc.rdaVersion, [`respuestas.${pregunta.id}`]: { $exists: false } },
+        { $set: { rdaVersion: (doc.rdaVersion || 0) + 1, [`respuestas.${pregunta.id}`]: { valor, etiqueta: etiquetaRespuestaRDA(pregunta, valor), respondidoEn, fechaRespuesta: fechaRespuestaRDA(respondidoEn), requestId, opcionesRespondidas } },
           $push: { 'respuestas.historialChat': { $each: [{ rol: 'ia', texto: [pregunta.text, pregunta.description].filter(Boolean).join('\n\n'), opcionesRespondidas }, { rol: 'usuario', texto: etiquetaRespuestaRDA(pregunta, valor) }] } } },
         { new: true, runValidators: true }).lean();
       if (!guardado) throw new AppError('La entrevista cambió. Reintenta el guardado de la misma respuesta.', 409);
@@ -115,6 +159,9 @@ export const responderPreguntaRDA = async (req: AuthRequest, res: Response): Pro
     }
     await sincronizarRDA(doc);
     const preparacionRDA = await actualizarPreparacionRDA(doc);
-    res.json({ success: true, data: { ...presentar(doc.respuestas || {}), guardado: true, preparacionRDA, generacion: generacionFase2(doc) } });
+    const confirmacion = editando ? confirmacionCorreccionRDA(doc) : undefined;
+    res.json({ success: true, data: { ...presentar(doc.respuestas || {}), guardado: true, corregida: editando,
+      ...(confirmacion?.id === requestId ? { confirmacionCorreccion: confirmacion } : {}),
+      version: doc.rdaVersion || 0, preparacionRDA, generacion: generacionFase2(doc) } });
   } catch (error: any) { handleError(error, res); }
 };

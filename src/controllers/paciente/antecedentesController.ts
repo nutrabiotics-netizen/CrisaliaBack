@@ -4,6 +4,7 @@ import Interrogatorio from '../../models/Interrogatorio';
 import { AppError, handleError } from '../../utils/errors';
 import { cargarSecciones } from '../../services/ai/anamnesisOrchestratorService';
 import { esAntecedenteAbierto, firmarSugerencia, interpretarAntecedente } from '../../services/ai/antecedentesCIE10';
+import { conversarFamilia, opcionesFamilia, diagnosticoFalloFamilia } from '../../services/ai/antecedentesFamiliaConversacion';
 
 export const interpretarAntecedentes = async (req: AuthRequest, res: Response) => {
   try {
@@ -37,5 +38,41 @@ export const interpretarAntecedentes = async (req: AuthRequest, res: Response) =
     res.setHeader('Cache-Control', 'no-store');
     res.json({ success: true, data: { ...resultado,
       comprobante: resultado.preguntas.length ? undefined : firmarSugerencia({ pacienteId: req.userId, interrogatorioId, questionId, referencia, generacion: doc.fase2Generacion || 0 }, resultado.registro) } });
+  } catch (error) { handleError(error as Error, res); }
+};
+
+export const conversarAntecedentesFamilia = async (req: AuthRequest, res: Response) => {
+  try {
+    const { interrogatorioId, version, generacion, texto, token, iniciales } = req.body;
+    if (!req.userId) throw new AppError('No autenticado', 401);
+    if (typeof interrogatorioId !== 'string' || !/^[a-f\d]{24}$/i.test(interrogatorioId) ||
+      !Number.isSafeInteger(version) || version < 0 || !Number.isSafeInteger(generacion) || generacion < 0 ||
+      typeof texto !== 'string' || !texto.trim() || texto.length > 4000 ||
+      (token !== undefined && (typeof token !== 'string' || token.length > 60000)) ||
+      (iniciales !== undefined && (!Array.isArray(iniciales) || iniciales.length > 12))) throw new AppError('Revisa el relato familiar.', 400);
+    const query = { _id: interrogatorioId, pacienteId: req.userId };
+    const vigente = (doc: any) => doc && doc.estado !== 'completado' && !doc.fase2Reinicio?.pendiente &&
+      !doc.fase1?.confirmada && doc.fase1?.preguntaId === 's01_enfermedades_familia' &&
+      doc.fase1.version === version && (doc.fase2Generacion || 0) === generacion;
+    const doc = await Interrogatorio.findOne(query).select('estado fase1 fase2Generacion fase2Reinicio').lean();
+    if (!doc) throw new AppError('Interrogatorio no encontrado', 404);
+    if (!vigente(doc)) throw new AppError('La pregunta cambió. Retoma la entrevista.', 409);
+    const pregunta = cargarSecciones(['s01']).s01.questions.find((p: any) => p.id === 's01_enfermedades_familia');
+    let data;
+    try {
+      data = await conversarFamilia({ contexto: { pacienteId: req.userId, interrogatorioId, version, generacion,
+        questionId: 's01_enfermedades_familia' }, opciones: opcionesFamilia(pregunta), texto: texto.trim(), token, iniciales });
+    } catch (error) {
+      if (error instanceof AppError) throw error;
+      console.warn('[AntecedentesFamilia] No se pudo completar el turno', {
+        ...diagnosticoFalloFamilia(error), caracteres: texto.length, tieneContexto: !!token,
+      });
+      throw new AppError('No pudimos comprender este turno. Tu relato se conserva; vuelve a intentarlo.', 503);
+    }
+    if (!vigente(await Interrogatorio.findOne(query).select('estado fase1 fase2Generacion fase2Reinicio').lean())) {
+      throw new AppError('La pregunta cambió mientras revisábamos la respuesta.', 409);
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ success: true, data });
   } catch (error) { handleError(error as Error, res); }
 };

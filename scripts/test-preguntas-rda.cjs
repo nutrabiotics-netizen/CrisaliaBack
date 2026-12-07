@@ -4,6 +4,111 @@ const {harness,rdaFlow,load}=require('./test-fase2.cjs');
 const questionId='rda_oposicion_donacion';
 const body=valorRespuesta=>({questionId,valorRespuesta,requestId:'respuesta-rda-sintetica'});
 
+const corregir=(h,id,valor,extra={})=>({accion:'editar',questionId:id,valorRespuesta:valor,version:h.doc.rdaVersion||0,
+  questionIdActual:rdaFlow.siguientePreguntaRDA(h.doc.respuestas)?.id,mensajeUsuario:'Quiero corregir esta respuesta por el valor indicado.',requestId:'correccion-'+(h.doc.rdaVersion||0),...extra});
+
+test('voz RDA corrige una respuesta anterior, actualiza el RDA y mantiene la pregunta pendiente',async()=>{
+  const h=harness({discapacidadPendiente:true,factoresPendientes:true});
+  await h.rda('POST',{questionId:'rda_discapacidad',valorRespuesta:'01',requestId:'primera'});
+  const b=corregir(h,'rda_discapacidad','08'); const n=h.doc.respuestas.historialChat.length;
+  const r=await h.rda('POST',b);
+  assert.equal(r.statusCode,200);assert.equal(r.body.data.corregida,true);assert.equal(r.body.data.pregunta.id,'rda_factores_riesgo');
+  assert.equal(r.body.data.confirmacionCorreccion.id,b.requestId);
+  assert.equal(r.body.data.confirmacionCorreccion.texto,'Respuesta corregida: ¿Con cuál de estas categorías de discapacidad te identificas?\n\nSin discapacidad');
+  assert.equal(h.doc.respuestas.rda_discapacidad.valor,'08');assert.equal(h.doc.rdaVersion,2);
+  assert.equal(h.rdaRecord.seccionInterrogatorioPrincipal.discapacidades[0].codigo,'08');
+  assert.equal(h.doc.rdaCorreccionPendiente,undefined);
+  const last=h.doc.respuestas.rda_discapacidad;
+  assert.deepEqual((await h.rda('POST',b)).body.data.confirmacionCorreccion,r.body.data.confirmacionCorreccion);
+  assert.deepEqual(h.doc.respuestas.rda_discapacidad,last);assert.equal(h.doc.rdaVersion,2);
+  assert.equal(h.doc.respuestas.historialChat.length,n+2);
+  const reload=await h.rda();assert.equal(reload.body.data.version,2);
+  assert.deepEqual(reload.body.data.historial.find(e=>e.opcionesRespondidas?.preguntaId==='rda_discapacidad').opcionesRespondidas.seleccionadas,['Sin discapacidad']);
+  assert.equal(h.agentCalls,0);assert.equal(h.interpretCalls,0);
+});
+
+test('corrección RDA conserva idempotencia tras fallo de sincronización y rechaza versiones antiguas',async()=>{
+  const h=harness({discapacidadPendiente:true,factoresPendientes:true});
+  await h.rda('POST',{questionId:'rda_discapacidad',valorRespuesta:'01',requestId:'primera'});
+  const b=corregir(h,'rda_discapacidad','08');h.failRDASync(true);
+  assert.equal((await h.rda('POST',b)).statusCode,503);assert.equal(h.doc.respuestas.rda_discapacidad.valor,'08');
+  h.failRDASync(false);assert.equal((await h.rda('POST',b)).statusCode,200);
+  assert.equal(h.rdaRecord.seccionInterrogatorioPrincipal.discapacidades[0].codigo,'08');
+  const before=h.doc;
+  for(const patch of [{version:0},{questionIdActual:'vieja'},{generacion:9},{questionId:'rda_factores_riesgo',valorRespuesta:['01']},{valorRespuesta:'99'}]) {
+    assert.notEqual((await h.rda('POST',{...corregir(h,'rda_discapacidad','02'),...patch})).statusCode,200);
+    assert.deepEqual(h.doc,before);
+  }
+});
+
+test('cambiar factores sustituye seguimientos retirados sin borrar los conservados',async()=>{
+  const h=harness({factoresPendientes:true});
+  await h.rda('POST',{questionId:'rda_factores_riesgo',valorRespuesta:['01','02'],requestId:'factores'});
+  await h.rda('POST',{questionId:'rda_factor_detalle_01',valorRespuesta:'Productos de limpieza',requestId:'detalle'});
+  const r=await h.rda('POST',corregir(h,'rda_factores_riesgo',['01','04']));
+  assert.equal(r.statusCode,200);assert.equal(r.body.data.pregunta.id,'rda_factor_detalle_04');
+  assert.equal(h.doc.respuestas.rda_factor_detalle_01.valor,'Productos de limpieza');
+  assert.equal(h.doc.respuestas.rda_factor_detalle_02,undefined);
+  await h.rda('POST',{questionId:'rda_factor_detalle_04',valorRespuesta:'Presión en el trabajo',requestId:'detalle-nuevo'});
+  assert.deepEqual(h.rdaRecord.seccionInterrogatorioPrincipal.factoresRiesgo.map(f=>f.codigo),['01','04']);
+});
+
+test('corregir exposición a incertidumbre elimina detalles retirados y completa el bloque',async()=>{
+  const h=harness({factoresPendientes:true});
+  await h.rda('POST',{questionId:'rda_factores_riesgo',valorRespuesta:['01','02'],requestId:'factores'});
+  await h.rda('POST',{questionId:'rda_factor_detalle_01',valorRespuesta:'Sustancia ficticia',requestId:'detalle'});
+  const r=await h.rda('POST',corregir(h,'rda_factores_riesgo',['sin_certeza']));
+  assert.equal(r.statusCode,200);assert.equal(r.body.data.completo,true);assert.equal(h.doc.respuestas.rda_factor_detalle_01,undefined);
+  assert.equal(h.rdaRecord.seccionInterrogatorioPrincipal.estadoFactoresRiesgo,'sin_certeza');
+  assert.equal((await h.rda('POST',corregir(h,'rda_factores_riesgo',['01']))).statusCode,409,'no editar un bloque ya cerrado');
+});
+
+test('la proyección de una corrección conserva datos médicos y entradas de otras entrevistas',async()=>{
+  const id='a'.repeat(24),r={rda_oposicion_donacion:{valor:'no_escrita',respondidoEn:'2026-12-01T12:00:00Z'}};
+  const before=rdaFlow.proyeccionPreguntaRDA('rda_oposicion_donacion',r,id);
+  const after=rdaFlow.proyeccionPreguntaRDA('rda_oposicion_donacion',{rda_oposicion_donacion:{...r.rda_oposicion_donacion,valor:'sin_certeza'}},id);
+  const other={...before.oposicionOrganos[0],interrogatorioId:'d'.repeat(24)};
+  const result=rdaFlow.corregirProyeccionRDA({oposicionOrganos:[other,{...before.oposicionOrganos[0],_id:'generado'}]},before,after);
+  assert.deepEqual(structuredClone(result.set.oposicionOrganos),structuredClone([other,after.oposicionOrganos[0]]));
+  assert.deepEqual(structuredClone(rdaFlow.corregirProyeccionRDA({oposicionOrganos:[{...before.oposicionOrganos[0],respuesta:'si_escrita'}]},before,after).set),{});
+  const h=harness({discapacidadPendiente:true,factoresPendientes:true,rdaRecord:{_id:'b'.repeat(24),pacienteId:'synthetic-patient',estado:'transmitido',activo:true,seccionInterrogatorioPrincipal:{discapacidades:[{codigo:'02',descripcion:'Dato médico'}]}}});
+  await h.rda('POST',{questionId:'rda_discapacidad',valorRespuesta:'01',requestId:'primera'});
+  const original=h.rdaRecord;await h.rda('POST',corregir(h,'rda_discapacidad','08'));assert.deepEqual(h.rdaRecord,original);
+});
+
+test('snapshot RDA contiene contexto corregible acotado y cambia de revisión al editar',async()=>{
+  const {snapshot}=require('./familia-conversacion-harness.cjs');
+  const h=harness({discapacidadPendiente:true,factoresPendientes:true});
+  await h.rda('POST',{questionId:'rda_discapacidad',valorRespuesta:'01',requestId:'primera'});
+  const view={fase:'rda',version:1,generacion:0,questionId:'rda_factores_riesgo'};
+  const s=snapshot(h.doc,view);assert.equal(s.corregiblesRda.at(-1).questionId,'rda_discapacidad');
+  assert.equal(s.corregiblesRda.at(-1).respuesta,'Discapacidad física');assert.equal(JSON.stringify(s).includes('synthetic-patient'),false);
+  await h.rda('POST',corregir(h,'rda_discapacidad','08'));
+  assert.throws(()=>snapshot(h.doc,view));const next=snapshot(h.doc,{...view,version:2});
+  assert.notEqual(s.revision,next.revision);assert.equal(next.corregiblesRda.at(-1).respuesta,'Sin discapacidad');
+});
+
+test('voz anuncia solo una corrección guardada solicitada por la pantalla y nunca texto del cliente',async()=>{
+  const {snapshot}=require('./familia-conversacion-harness.cjs');
+  const h=harness({discapacidadPendiente:true,factoresPendientes:true});
+  await h.send({accion:'preparar'});
+  await h.rda('POST',{questionId:'rda_discapacidad',valorRespuesta:'08',requestId:'inicial'});
+  const correction=await h.rda('POST',corregir(h,'rda_discapacidad','02'));
+  const aviso=correction.body.data.confirmacionCorreccion;
+  const vista={fase:'rda',version:h.doc.rdaVersion,generacion:0,questionId:'rda_factores_riesgo'};
+  assert.equal(snapshot(h.doc,vista).avisoCorreccion,undefined,'una recarga no vuelve a anunciar una corrección anterior');
+  const s=snapshot(h.doc,{...vista,avisoCorreccionId:aviso.id,avisoCorreccion:'NO USAR ESTE TEXTO'});
+  assert.equal(s.avisoCorreccion,aviso.texto);assert.equal(s.avisoCorreccionId,aviso.id);
+  assert(s.avisoCorreccion.endsWith('Discapacidad visual'));assert.equal(s.pregunta.texto,rdaFlow.siguientePreguntaRDA(h.doc.respuestas).text);
+  assert.throws(()=>snapshot(h.doc,{...vista,avisoCorreccionId:'inventado'}));
+  await h.rda('POST',{questionId:'rda_factores_riesgo',valorRespuesta:['01'],requestId:'seleccion'});
+  assert.throws(()=>snapshot(h.doc,{...vista,version:h.doc.rdaVersion,questionId:'rda_factor_detalle_01',avisoCorreccionId:aviso.id}));
+  const final=await h.rda('POST',corregir(h,'rda_factores_riesgo',['sin_certeza']));
+  const phase2=snapshot(h.doc,{fase:'fase2',version:h.doc.fase2.version,generacion:0,questionId:h.doc.fase2.preguntaId,
+    avisoCorreccionId:final.body.data.confirmacionCorreccion.id});
+  assert.equal(phase2.modo,'pausa');assert.equal(phase2.avisoCorreccion,final.body.data.confirmacionCorreccion.texto);
+});
+
 test('pregunta fija single con el texto y las cuatro opciones, independiente de IA',async()=>{
   const h=harness({rdaPendiente:true});const r=await h.rda();
   assert.equal(r.body.data.completo,false);const p=r.body.data.pregunta;

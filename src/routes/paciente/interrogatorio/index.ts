@@ -3,6 +3,7 @@ import { authenticate, authorize } from '../../../middleware/auth';
 import { UserRole } from '../../../types';
 import { obtenerPreguntasRDA, responderPreguntaRDA } from '../../../controllers/paciente/preguntasRDAController';
 import { reiniciarFase2 } from '../../../controllers/paciente/reiniciarFase2Controller';
+import { iniciarInterrogatorioVoz, sincronizarInterrogatorioVoz, latidoInterrogatorioVoz, cerrarInterrogatorioVoz } from '../../../controllers/paciente/interrogatorioVozController';
 import {
   crearInterrogatorio,
   obtenerInterrogatorios,
@@ -20,6 +21,10 @@ import {
 const router = Router();
 
 router.post('/', authenticate, authorize(UserRole.PACIENTE), crearInterrogatorio);
+router.post('/:interrogatorioId/voz', authenticate, authorize(UserRole.PACIENTE), iniciarInterrogatorioVoz);
+router.put('/:interrogatorioId/voz/:sessionId/estado', authenticate, authorize(UserRole.PACIENTE), sincronizarInterrogatorioVoz);
+router.post('/:interrogatorioId/voz/:sessionId/latido', authenticate, authorize(UserRole.PACIENTE), latidoInterrogatorioVoz);
+router.delete('/:interrogatorioId/voz/:sessionId', authenticate, authorize(UserRole.PACIENTE), cerrarInterrogatorioVoz);
 router.get('/', authenticate, authorize(UserRole.PACIENTE), obtenerInterrogatorios);
 router.get('/:interrogatorioId', authenticate, authorize(UserRole.PACIENTE), obtenerInterrogatorioPorId);
 router.get('/:interrogatorioId/preguntas-rda', authenticate, authorize(UserRole.PACIENTE), obtenerPreguntasRDA);

@@ -43,6 +43,16 @@ export function etiquetaRespuestaRDA(pregunta: PreguntaRDA, valor: string | stri
 export const siguientePreguntaRDA = (respuestas: Record<string, any>) => preguntasRDAParaRespuestas(respuestas).find(p => !respuestaRDAValida(p, respuestas));
 export const preguntasRDACompletas = (respuestas: Record<string, any>) => !siguientePreguntaRDA(respuestas);
 
+/** La pantalla y la voz confirman exactamente el mismo valor ya persistido. */
+export function confirmacionCorreccionRDA(doc: { rdaVersion?: number; rdaUltimaCorreccion?: { questionId: string; version: number }; respuestas: Record<string, any> }) {
+  const ultima = doc.rdaUltimaCorreccion;
+  if (!ultima || ultima.version !== doc.rdaVersion) return;
+  const q = preguntasRDAParaRespuestas(doc.respuestas).find(q => q.id === ultima.questionId);
+  const dato = doc.respuestas[ultima.questionId];
+  if (!q || !respuestaRDAValida(q, doc.respuestas) || typeof dato.requestId !== 'string') return;
+  return { id: dato.requestId, texto: `Respuesta corregida: ${q.text}\n\n${etiquetaRespuestaRDA(q, dato.valor)}` };
+}
+
 /** Es una declaración sobre oposición escrita; nunca acredita consentimiento ni inventa la fecha del documento. */
 export function proyectarOposicionRDA(respuestas: Record<string, any>, interrogatorioId: unknown): Record<string, any> {
   const pregunta = PREGUNTAS_RDA.find(p => p.id === 'rda_oposicion_donacion')!;
@@ -86,6 +96,31 @@ export function completarDiscapacidadRDA(actual: Record<string, any>, respuestas
 }
 export function completarPreguntasRDA(actual: Record<string, any>, respuestas: Record<string, any>, interrogatorioId: unknown) {
   return { ...completarOposicionRDA(actual, respuestas, interrogatorioId), ...completarDiscapacidadRDA(actual, respuestas, interrogatorioId), ...completarFactoresRDA(actual, respuestas, interrogatorioId) };
+}
+
+export function proyeccionPreguntaRDA(questionId: string, respuestas: Record<string, any>, interrogatorioId: unknown) {
+  return questionId === 'rda_oposicion_donacion' ? completarOposicionRDA({}, respuestas, interrogatorioId)
+    : questionId === 'rda_discapacidad' ? completarDiscapacidadRDA({}, respuestas, interrogatorioId)
+    : completarFactoresRDA({}, respuestas, interrogatorioId);
+}
+
+/** Sustituye solo la copia automática que aún coincide con el dato anterior. */
+export function corregirProyeccionRDA(actual: Record<string, any>, anterior: Record<string, any>, siguiente: Record<string, any>) {
+  const normalizar = (v: any): any => Array.isArray(v) ? v.map(normalizar) : v && typeof v === 'object'
+    ? (typeof v.toHexString === 'function' ? String(v) : Object.fromEntries(Object.keys(v).filter(k => k !== '_id').sort().map(k => [k, normalizar(v[k])]))) : v;
+  const igual = (a: unknown, b: unknown) => JSON.stringify(normalizar(a)) === JSON.stringify(normalizar(b));
+  const set: Record<string, any> = {}, unset: Record<string, 1> = {};
+  if (anterior.oposicionOrganos?.length) {
+    const entrada = anterior.oposicionOrganos[0];
+    const index = (actual.oposicionOrganos || []).findIndex((v: any) => String(v.interrogatorioId) === String(entrada.interrogatorioId));
+    if (index >= 0 && igual(actual.oposicionOrganos[index], entrada) && siguiente.oposicionOrganos?.length) {
+      set.oposicionOrganos = [...actual.oposicionOrganos]; set.oposicionOrganos[index] = siguiente.oposicionOrganos[0];
+    }
+  } else if (Object.keys(anterior).length && Object.keys(anterior).every(k => igual(actual[k], anterior[k]))) {
+    Object.assign(set, siguiente);
+    for (const key of Object.keys(anterior)) if (!(key in siguiente)) unset[key] = 1;
+  }
+  return { set, unset };
 }
 
 export function completarFactoresRDA(actual: Record<string, any>, respuestas: Record<string, any>, interrogatorioId: unknown): Record<string, any> {

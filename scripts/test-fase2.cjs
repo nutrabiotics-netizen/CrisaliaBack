@@ -356,6 +356,7 @@ test('los scores ignoran valores inválidos en lugar de superar el 100%', () => 
 test('no se modifica una entrevista confirmada y el reintento de confirmación es idempotente', async () => {
   const h=harness({decisions:[informe]}); await h.send(); const result=await h.send({accion:'confirmar',mensajeUsuario:'Sí'});
   const version=h.last.fase2Version; await h.send(result.request); assert.equal(h.last.fase2Version,version);
+  assert.equal(h.doc.fase2.historial.filter(m=>m.rol==='usuario' && m.texto==='Sí').length,1,'conserva la aceptación original una sola vez');
   assert.equal((await h.send({mensajeUsuario:'Otro',valorRespuesta:2})).statusCode,409);
   await h.send({accion:'reanudar'}); assert.equal(h.last.fase2Estado,'confirmada'); assert.equal(h.last.progreso,100);
 });

@@ -122,7 +122,7 @@ export const responderFase2 = async (req: AuthRequest, res: Response): Promise<v
       if (estado.estado !== 'resumen' || estado.decision?.accion !== 'generar_s37') throw new AppError('El Agent todavía no ha terminado el informe de esta entrevista.', 409);
       estado.estado = 'confirmada'; estado.progreso = 100; completada = true;
       payload = { ...informacionResumen(estado), respuesta: '✅ ¡Listo! Tu médico recibirá y valorará toda esta información antes de tu consulta. Gracias por completar tu preconsulta.', finFase2: true };
-      nuevos.push({ rol: 'usuario', texto: 'Sí, está correcto' });
+      nuevos.push({ rol: 'usuario', texto: mensajeUsuario?.trim() || 'Sí, está correcto' });
     } else if (accion === 'aclarar') {
       if (!mensajeUsuario?.trim() || !['resumen', 'preguntando'].includes(estado.estado)) throw new AppError('Escribe la información que quieres agregar.', 400);
       cambios.aclaraciones_fase2 = [...(Array.isArray(r.aclaraciones_fase2) ? r.aclaraciones_fase2 : []), { texto: mensajeUsuario.trim(), fecha: new Date().toISOString() }].slice(-50);

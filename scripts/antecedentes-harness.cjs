@@ -9,7 +9,7 @@ function load(file, deps = {}) {
   const code = ts.transpileModule(fs.readFileSync(path.resolve(__dirname, '..', file), 'utf8'), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true },
   }).outputText;
-  vm.runInNewContext(code, { module, exports: module.exports, AbortSignal, process: { env }, console: { error() {}, log() {}, warn() {} },
+  vm.runInNewContext(code, { module, exports: module.exports, structuredClone, AbortSignal, Buffer, process: { env }, console: { error() {}, log() {}, warn() {} },
     require(id) { if (Object.hasOwn(deps, id)) return deps[id]; throw Error('Unexpected import ' + id); } }, { filename: file });
   return module.exports;
 }
@@ -21,6 +21,11 @@ const semantic = load('src/services/ai/antecedentesCIE10.ts', {
 });
 const cum = load('src/utils/buscarCUM.ts', { '../data/cums_catalogo.json': require('../src/data/cums_catalogo.json') });
 const medicamentos = load('src/services/ai/medicamentosReferidos.ts', {
+  '../../utils/cantidadesMedicamentos': load('src/utils/cantidadesMedicamentos.ts'),
   './antecedentesCIE10': semantic, '../../utils/buscarCUM': cum, '../../utils/errors': errors, jsonwebtoken: require('jsonwebtoken'),
 });
-module.exports = { load, semantic, cie10, cum, medicamentos, errors, env };
+const medicamentosConversacion = load('src/services/ai/medicamentosConversacion.ts', {
+  crypto: require('node:crypto'), jsonwebtoken: require('jsonwebtoken'), '../../utils/errors': errors,
+  './antecedentesCIE10': semantic, './medicamentosReferidos': medicamentos,
+});
+module.exports = { load, semantic, cie10, cum, medicamentos, medicamentosConversacion, errors, env };

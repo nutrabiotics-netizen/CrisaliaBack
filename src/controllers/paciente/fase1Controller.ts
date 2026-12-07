@@ -13,6 +13,7 @@ import { buscarCIUO, obtenerCIUO } from '../../utils/buscarCIUO';
 import { registrarAccion } from '../../utils/auditoriaHelper';
 import { cargarSecciones } from '../../services/ai/anamnesisOrchestratorService';
 import { interpretarTurnoFase1, generarCierrePersonalizadoFase1 } from '../../services/ai/fase1Interpreter';
+import { conversarSintomas } from '../../services/ai/sintomasConversacion';
 import { agregarSeguimientos, cierreDeterminista, EstadoFase1, normalizarRespuesta, preguntasIniciales,
   presentarPregunta, personalizarPreguntaAlergia, respuestasDelPerfil, siguientePregunta, PreguntaFase1, declaracionSinContacto, registrarOpcionesRespondidas,
   aclararPregunta, datosParaCierre, calcularProgresoFase1, obtenerSeguimientoAlergia, esPreguntaAplicable, agregarOtraAlergia, actualizarRegistroAlergias, actualizarParentescosFamiliares, actualizarPreguntaMedicamentos } from '../../services/ai/fase1Flow';
@@ -160,19 +161,39 @@ export const responderFase1 = async (req: AuthRequest, res: Response): Promise<v
       estado.preguntas.splice(posicion < 0 ? estado.preguntas.length : posicion, 0, medicamentos);
       estado.preguntasProgreso?.push(medicamentos.id);
     }
-    const editando = estado.estado === 'resumen';
+    const editando = estado.estado === 'resumen' || accion === 'editar';
     const ocupacionAnterior = r.s01_ocupacion;
     const preguntaBase = estado.ciuoCandidatos?.length ? preguntaCIUO(estado) : estado.preguntas.find(q => q.id === estado.preguntaId);
-    const pregunta = preguntaBase ? personalizarPreguntaAlergia(preguntaBase, r) : undefined;
+    // Una corrección de un dato guardado no responde el widget pendiente.
+    const pregunta = preguntaBase && accion !== 'editar' ? personalizarPreguntaAlergia(preguntaBase, r) : undefined;
     let aceptada = !pregunta && !editando;
     let aclaracion = '';
     let urgente = false, presencial = false;
     let comentario = '';
+    let seguimientoSintomas = '';
 
-    if (accion === 'confirmar' || accion === 'regenerar_cierre') {
+    if (accion === 'iniciar') {
+      // Abrir la primera pregunta por voz no declara un motivo de consulta ficticio.
+      if (estado.version !== 0 || estado.historial.length || estado.preguntaId) throw new AppError('Ya hay una entrevista iniciada. Retómala para continuar.', 409);
+      aceptada = true;
+    } else if (accion === 'confirmar' || accion === 'regenerar_cierre') {
       if (!editando) throw new AppError('Completa las preguntas antes de confirmar.', 409);
       if (accion === 'confirmar') estado.confirmada = true;
       aceptada = true;
+    } else if (pregunta?.id === 's03_sintomas_tabla' && valorRespuesta === undefined && !editando) {
+      let borrador = estado.borradorSintomas;
+      if (req.body.borradorTablaSintomas !== undefined) {
+        const manual = normalizarRespuesta(pregunta, req.body.borradorTablaSintomas);
+        if (!manual.valido) throw new AppError('Revisa los datos de la tabla de síntomas.', 400);
+        borrador = { filas: manual.valor as Record<string, string>[], pregunta: borrador?.pregunta || estado.ultimaRespuesta?.respuesta || '' };
+      }
+      const resultado = await conversarSintomas({ texto: mensajeUsuario.trim(), columnas: pregunta.columns!, borrador });
+      estado.borradorSintomas = resultado.borrador;
+      seguimientoSintomas = resultado.borrador.pregunta;
+      urgente = resultado.alertaUrgente;
+      presencial = resultado.alertaPresencial;
+      aceptada = resultado.finalizar;
+      if (aceptada && !urgente) r[pregunta.id] = resultado.borrador.filas;
     } else if (pregunta?.id === 's01_medicamentos_actuales' && valorRespuesta?.comprobante) {
       r[pregunta.id] = leerMedicamentos(valorRespuesta.comprobante, { pacienteId, interrogatorioId: doc!._id.toString(), questionId: pregunta.id,
         referencia: 'paciente', generacion: doc!.fase2Generacion || 0 });
@@ -268,7 +289,8 @@ export const responderFase1 = async (req: AuthRequest, res: Response): Promise<v
         aceptada = true;
       } else {
         const datos = Object.fromEntries(Object.entries(r).filter(([id]) => id.startsWith('s01_') || id.startsWith('s03_')));
-        const interpretacion = await interpretarTurnoFase1({ mensaje: mensajeUsuario.trim(), pregunta, preguntas: estado.preguntas,
+        const editables = accion === 'editar' ? estado.preguntas.filter(q => Object.prototype.hasOwnProperty.call(r, q.id)) : estado.preguntas;
+        const interpretacion = await interpretarTurnoFase1({ mensaje: mensajeUsuario.trim(), pregunta, preguntas: editables,
           respuestas: datos, historial: estado.historial.slice(-8), editando });
         urgente = interpretacion.alertaUrgente === true;
         presencial = interpretacion.alertaPresencial === true;
@@ -277,6 +299,7 @@ export const responderFase1 = async (req: AuthRequest, res: Response): Promise<v
         for (const item of interpretacion.respuestas) {
           const q = estado.preguntas.find(p => p.id === item.id);
           if (!q || ['cie10', 'medicamentos'].includes(q.search?.source || '') || !esPreguntaAplicable(q, r, estado.preguntas) || (!editando && Object.prototype.hasOwnProperty.call(r, item.id) && item.id !== pregunta?.id)) continue;
+          if (accion === 'editar' && !Object.prototype.hasOwnProperty.call(r, item.id)) continue;
           // Mencionar un síntoma no responde toda la tabla clínica (duración, intensidad, etc.).
           if (!editando && q.type === 'table' && q.id !== pregunta?.id &&
             (!Array.isArray(item.valor) || !item.valor.length || !item.valor.every(row => q.columns?.every(col => typeof row?.[col] === 'string' && row[col].trim())))) continue;
@@ -296,13 +319,14 @@ export const responderFase1 = async (req: AuthRequest, res: Response): Promise<v
         else if (candidatos.length > 1 && !r.s01_ocupacion_ciuo) estado.ciuoCandidatos = candidatos;
       }
     }
+    if (aceptada && pregunta?.id === 's03_sintomas_tabla' && !urgente) delete estado.borradorSintomas;
     for (const q of [...estado.preguntas]) {
       if (esPreguntaAplicable(q, r, estado.preguntas)) agregarOtraAlergia(estado, q, r);
     }
     actualizarRegistroAlergias(estado, r);
     const opcionesRespuestaAnterior = aceptada && !editando && pregunta
       ? registrarOpcionesRespondidas(estado.historial, pregunta, r[pregunta.id] ?? (pregunta.id === '_ciuo' ? r.s01_ocupacion_ciuo?.codigo || 'ninguna' : undefined)) : undefined;
-    estado.historial.push({ rol: 'usuario', texto: mensajeUsuario.trim() });
+    if (accion !== 'iniciar') estado.historial.push({ rol: 'usuario', texto: mensajeUsuario.trim() });
     if (Array.isArray(zonas)) r.zonasDolor = zonas;
     let payload: Record<string, any>;
     if (urgente) {
@@ -311,8 +335,10 @@ export const responderFase1 = async (req: AuthRequest, res: Response): Promise<v
       payload = { respuesta: 'Lo que describes podría requerir atención médica inmediata. Comunícate con los servicios de emergencia o acude a urgencias.',
         opciones: [], tipoOpciones: 'single', finConversacion: false, alertaUrgente: true, questionId: null };
     } else if (!aceptada && editando) {
-      payload = { ...cierreDeterminista(r, estado.preguntas), finConversacion: false, finFaseInicial: false,
-        respuesta: aclaracion || 'Dime qué dato quieres corregir y cuál es la respuesta correcta.', editando: true };
+      const pendiente = preguntaBase ? presentarPregunta(personalizarPreguntaAlergia(preguntaBase, r), r) : null;
+      payload = { ...(pendiente || cierreDeterminista(r, estado.preguntas)), finConversacion: false, finFaseInicial: false,
+        respuesta: (aclaracion || 'Dime qué dato quieres corregir y cuál es la respuesta correcta.')
+          + (pendiente ? '\n\n' + pendiente.respuesta : ''), editando: true };
     } else {
       const siguiente = !aceptada && pregunta ? pregunta : estado.ciuoCandidatos?.length ? preguntaCIUO(estado) : siguientePregunta(estado, r);
       estado.preguntaId = siguiente?.id || null;
@@ -339,13 +365,14 @@ export const responderFase1 = async (req: AuthRequest, res: Response): Promise<v
       }
       // El modelo no puede anunciar otra pregunta mientras esta siga pendiente.
       // El texto, las opciones y el widget corresponden siempre al mismo ID y type.
-      if (!aceptada && pregunta) payload.respuesta = aclararPregunta(pregunta, mensajeUsuario, estado.historial);
+      if (!aceptada && pregunta) payload.respuesta = seguimientoSintomas || aclararPregunta(pregunta, mensajeUsuario, estado.historial);
       else if (aceptada && editando && accion !== 'confirmar' && accion !== 'regenerar_cierre') comentario = 'He actualizado la información. ';
       else if (aceptada && pregunta?.id === 's01_contacto_emergencia' && declaracionSinContacto(r.s01_contacto_emergencia)) {
         comentario = 'Está bien, lo dejamos registrado sin contacto de emergencia. ';
       }
       payload.respuesta = comentario + payload.respuesta;
     }
+    if (payload.questionId === 's03_sintomas_tabla' && estado.borradorSintomas) payload.borradorTablaSintomas = estado.borradorSintomas.filas;
     if (accion === 'confirmar' && payload.enfoqueAbordaje) payload.respuesta = payload.enfoqueAbordaje;
     if (presencial && !estado.alertaPresencialMostrada) {
       estado.alertaPresencialMostrada = true;

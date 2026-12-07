@@ -115,6 +115,7 @@ test('endpoint restringe lectura y análisis a la cuenta y pregunta vigente; no 
   let llamadas = 0, doc = { estado: 'en_proceso', fase1: { estado: 'recopilando', preguntaId: contexto.questionId } };
   const { registro } = await caso();
   const c = load('src/controllers/paciente/medicamentosReferidosController.ts', {
+    '../../services/ai/medicamentosConversacion': require('./antecedentes-harness.cjs').medicamentosConversacion,
     '../../models/Interrogatorio': { findOne: q => ({ select: () => ({ lean: async () => q.pacienteId === contexto.pacienteId ? doc : null }) }) },
     '../../utils/errors': errors, '../../services/ai/medicamentosReferidos': { ...s, interpretarMedicamentos: async () => { llamadas++; return { registro, preguntas: [] }; } },
   });
@@ -150,6 +151,75 @@ test('un número sin unidad no autoriza CUM aunque la presentación se conozca',
   const texto = 'flunaricina de 10, caja de 20 tabletas';
   const r = await interpretar(texto, [mencion(texto, ['flunaricina'], { concentracion: cita('10'), presentacion: cita('caja de 20 tabletas') })], [{ indice: 0, codigo: '10042-1', confianza: 'alta' }]);
   assert.equal(r.registro.medicamentos[0].codigo, null); assert.match(r.preguntas[0], /letras aparecen después de 10/);
+});
+
+test('cantidades en palabras dejan de pedir concentración y conservan las citas originales', async () => {
+  const aclaracion = 'Las dos son de quinientos miligramos.';
+  const r = await interpretar('vitamina C y acetaminofen', ['vitamina C', 'acetaminofen'].map(nombre => ({
+    ...mencion(nombre, [nombre]), detalles: { concentracion: cita('quinientos miligramos', 1) },
+  })), [{ indice: 0, codigo: null, confianza: 'dudosa' }, { indice: 1, codigo: null, confianza: 'dudosa' }], [aclaracion]);
+  assert.equal(r.registro.medicamentos.length, 2);
+  assert(r.registro.medicamentos.every(m => m.concentracion === 'quinientos miligramos' && m.codigo === null));
+  assert(!r.preguntas.some(p => /cantidad aparece|letras aparecen/.test(p)));
+  assert(r.preguntas.some(p => /forma viene/.test(p)));
+  assert.deepEqual([...r.registro.aclaraciones], [aclaracion]);
+  const diez = await interpretar('flunaricina en caja de 20 tabletas', [{ ...mencion('flunaricina'),
+    detalles: { concentracion: cita('diez miligramos', 1), presentacion: cita('caja de 20 tabletas') } }],
+    [{ indice: 0, codigo: '10042-1', confianza: 'alta' }], ['Es de diez miligramos']);
+  assert.equal(diez.registro.medicamentos[0].codigo, '10042-1');
+  assert.equal(diez.registro.medicamentos[0].concentracion, 'diez miligramos');
+  const distinta = await interpretar('flunaricina en caja de 20 tabletas', [{ ...mencion('flunaricina'),
+    detalles: { concentracion: cita('cinco miligramos', 1), presentacion: cita('caja de 20 tabletas') } }],
+    [{ indice: 0, codigo: '10042-1', confianza: 'alta' }], ['Es de cinco miligramos']);
+  assert.equal(distinta.registro.medicamentos[0].codigo, null, 'No confundir cinco con diez');
+});
+
+test('cantidad y unidad habladas en turnos distintos se unen sin perder ni inventar evidencia', async () => {
+  const entradas = ['Dice diez.', 'Repito, diez.', 'Las letras son miligramos.'];
+  const r = await interpretar('flunaricina en caja de 20 tabletas', [{ ...mencion('flunaricina'), detalles: {
+    concentracion: entradas.map((t, i) => cita(t, i + 1)), presentacion: cita('caja de 20 tabletas'),
+  } }], [{ indice: 0, codigo: '10042-1', confianza: 'alta' }], entradas);
+  assert.equal(r.registro.medicamentos[0].codigo, '10042-1');
+  assert.deepEqual([...r.registro.aclaraciones], entradas);
+  const sinUnidad = await interpretar('flunaricina', [mencion('flunaricina', ['flunaricina'], { concentracion: cita('diez', 1) })],
+    [{ indice: 0, codigo: null, confianza: 'dudosa' }], ['Dice diez']);
+  assert.match(sinUnidad.preguntas[0], /letras aparecen después de 10/);
+});
+
+test('la conversación pregunta por un producto y pasa el contexto de cada respuesta al intérprete', async () => {
+  const texto = 'vitamina C y acetaminofen';
+  const pregunta = '¿Qué cantidad aparece en el envase de vitamina C?';
+  let lecturas = 0;
+  const r = await s.interpretarMedicamentos({ texto, aclaraciones: ['Quinientos miligramos.'],
+    preguntasPorFuente: ['¿Qué tomas?', pregunta], aclararPorProducto: true }, async (_prompt, datos) => {
+    if (datos.menciones) return { elecciones: datos.menciones.map(m => ({ indice: m.indice, codigo: null, confianza: 'dudosa' })) };
+    lecturas++;
+    assert.equal(datos.fuentes[1].preguntaRespondida, pregunta);
+    assert.equal(datos.fuentes[1].texto, 'Quinientos miligramos.');
+    return { estado: 'toma', menciones: [
+      mencion('vitamina C', ['vitamina C'], { concentracion: cita('Quinientos miligramos', 1) }), mencion('acetaminofen', ['acetaminofen']),
+    ] };
+  });
+  assert.equal(lecturas, 1);
+  assert.match(r.preguntas[0], /forma viene.*vitamina C/);
+  assert(!r.preguntas[0].includes('acetaminofen'));
+  assert.match(r.preguntas[1], /cantidad aparece.*acetaminofen/);
+  assert.equal(r.registro.medicamentos[1].concentracion, undefined);
+});
+
+test('una cantidad sin producto identificado se aclara sin repetir el dato ni asignarlo a ambos', async () => {
+  const r = await s.interpretarMedicamentos({ texto: 'vitamina C y acetaminofen', aclaraciones: ['Dice quinientos miligramos'],
+    aclararPorProducto: true }, async (_prompt, datos) => {
+    if (datos.menciones) return { elecciones: datos.menciones.map(m => ({ indice: m.indice, codigo: null, confianza: 'dudosa' })) };
+    return { estado: 'toma', menciones: ['vitamina C', 'acetaminofen'].map(nombre => mencion(nombre, [nombre], { concentracion: cita('quinientos miligramos', 1) })),
+      datoSinAsignar: { campo: 'concentracion', indices: [0, 1], evidencias: [cita('quinientos miligramos', 1)] } };
+  });
+  assert.match(r.preguntas[0], /Mencionaste «quinientos miligramos».*corresponde.*vitamina C.*acetaminofen.*ambos/);
+  assert(r.registro.medicamentos.every(m => m.concentracion === undefined && m.codigo === null));
+  await assert.rejects(() => s.interpretarMedicamentos({ texto: 'vitamina C y acetaminofen', aclaraciones: [] }, async () => ({
+    estado: 'toma', menciones: [mencion('vitamina C'), mencion('acetaminofen')],
+    datoSinAsignar: { campo: 'concentracion', indices: [0, 1], evidencias: [cita('inventado')] },
+  })), /respaldo/);
 });
 
 test('agrupa la unidad faltante, reconoce lo ya dicho y mantiene estable la aclaración repetida', async () => {

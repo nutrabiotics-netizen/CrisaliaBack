@@ -64,6 +64,11 @@ function harness(options = {}) {
     '../../utils/buscarCIE10': cie10,
     '../../services/ai/antecedentesCIE10': require('./antecedentes-harness.cjs').semantic,
     '../../services/ai/medicamentosReferidos': require('./antecedentes-harness.cjs').medicamentos,
+    '../../services/ai/sintomasConversacion': { conversarSintomas: async input => {
+      aiCalls++;
+      if (!options.sintomas) throw Error('Missing synthetic symptom interpreter');
+      return options.sintomas(input);
+    } },
     '../../utils/buscarCUM': cum,
     '../../services/paciente/registroRDAInicialService': { guardarRDAInicial: async doc => options.guardarRDAInicial ? options.guardarRDAInicial(doc) : { _id: 'rda-sintetico' } },
     '../../utils/auditoriaHelper': { registrarAccion: async () => {} },
@@ -184,6 +189,37 @@ test('ocupación ambigua conserva pregunta y secuencia; CIUO no mueve límites',
   assert.equal(h.last.questionId, 's01_anos_ocupacion'); assert.equal(h.doc.respuestas.s01_ocupacion_ciuo.codigo, '2');
   assert.deepEqual(h.doc.fase1.preguntas.map(q => q.id), ids);
 });
+test('corrección durante las preguntas actualiza solo lo guardado y permite seguir respondiendo', async () => {
+  const h = harness({ interpret: accepted }); await h.send('Tengo dolor de espalda');
+  const pending = h.last.questionId, version = h.last.fase1Version;
+  assert.equal(pending, 's01_ocupacion');
+  h.interpretWith(input => {
+    assert.equal(input.editando, true); assert.equal(input.pregunta, undefined);
+    assert.ok(input.preguntas.every(q => Object.hasOwn(input.respuestas, q.id)));
+    return { respuestas: [{ id: 's03_sintoma_principal', valor: 'Molestia en el cuello' },
+      { id: pending, valor: 'Dato no declarado que debe rechazarse' }] };
+  });
+  const edit = await h.send('Corrijo lo anterior: la molestia es en el cuello', { accion: 'editar' });
+  assert.equal(edit.statusCode, 200); assert.equal(h.doc.respuestas.s03_sintoma_principal, 'Molestia en el cuello');
+  assert.equal(h.doc.respuestas[pending], undefined); assert.equal(h.last.questionId, pending);
+  assert.equal(h.last.fase1Version, version + 1); assert.equal(h.last.fase1Estado, 'recopilando');
+  assert.equal(h.last.fase1Confirmada, false); assert.match(h.last.respuesta, /He actualizado/);
+  const retry = await h.send(edit.request.mensajeUsuario, edit.request); assert.deepEqual(retry.body, edit.body);
+  await h.send('Ocupación sintética', { valorRespuesta: { noEncontrada: true, texto: 'Ocupación sintética' } });
+  assert.equal(h.last.questionId, 's01_anos_ocupacion');
+});
+
+test('corrección imprecisa conserva el widget pendiente sin convertirlo en resumen', async () => {
+  const h = harness({ interpret: accepted }); await h.send('Tengo dolor');
+  const pending = h.last.questionId, before = h.doc.respuestas.s03_sintoma_principal;
+  h.interpretWith(() => ({ respuestas: [], aclaracion: '¿Qué dato quieres cambiar?' }));
+  await h.send('Quiero corregir un dato anterior', { accion: 'editar' });
+  assert.equal(h.last.questionId, pending); assert.equal(h.last.tipoOpciones, 'search');
+  assert.equal(h.last.finConversacion, false); assert.equal(h.last.fase1Estado, 'recopilando');
+  assert.equal(h.doc.respuestas.s03_sintoma_principal, before); assert.match(h.last.respuesta, /Qué dato/);
+  assert.equal(h.last.resumenItems, undefined);
+});
+
 test('edición del resumen actualiza solo la corrección y no reinicia las preguntas', async () => {
   const h = harness({ interpret: accepted }); await complete(h);
   h.interpretWith(() => ({ respuestas: [{ id: 's03_objetivo_a', valor: 'Dormir mejor' }] }));

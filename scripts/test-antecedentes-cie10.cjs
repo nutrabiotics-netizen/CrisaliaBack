@@ -172,6 +172,7 @@ test('endpoint valida propiedad de entrevista y pregunta vigente antes de llamar
   const c = load('src/controllers/paciente/antecedentesController.ts', {
     '../../models/Interrogatorio': { findOne: q => ({ select: () => ({ lean: async () => q.pacienteId === contexto.pacienteId ? doc : null }) }) },
     '../../utils/errors': errors, '../../services/ai/anamnesisOrchestratorService': {},
+    '../../services/ai/antecedentesFamiliaConversacion': require('./familia-conversacion-harness.cjs').familia,
     '../../services/ai/antecedentesCIE10': { ...s, interpretarAntecedente: async input => { llamadas++; return interpretar(input.texto, [mencion(input.texto, false, [])], [], input.aclaraciones); } },
   });
   const send = async (userId = contexto.pacienteId, body = {}) => {
