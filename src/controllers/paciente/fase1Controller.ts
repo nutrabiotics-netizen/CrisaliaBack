@@ -12,7 +12,7 @@ import { buscarCUM, obtenerCUM } from '../../utils/buscarCUM';
 import { buscarCIUO, obtenerCIUO } from '../../utils/buscarCIUO';
 import { registrarAccion } from '../../utils/auditoriaHelper';
 import { cargarSecciones } from '../../services/ai/anamnesisOrchestratorService';
-import { interpretarTurnoFase1, generarCierrePersonalizadoFase1 } from '../../services/ai/fase1Interpreter';
+import { interpretarTurnoFase1, generarCierrePersonalizadoFase1, type InterpretacionFase1 } from '../../services/ai/fase1Interpreter';
 import { conversarSintomas } from '../../services/ai/sintomasConversacion';
 import { agregarSeguimientos, cierreDeterminista, EstadoFase1, normalizarRespuesta, preguntasIniciales,
   presentarPregunta, personalizarPreguntaAlergia, respuestasDelPerfil, siguientePregunta, PreguntaFase1, declaracionSinContacto, registrarOpcionesRespondidas,
@@ -168,6 +168,7 @@ export const responderFase1 = async (req: AuthRequest, res: Response): Promise<v
     const pregunta = preguntaBase && accion !== 'editar' ? personalizarPreguntaAlergia(preguntaBase, r) : undefined;
     let aceptada = !pregunta && !editando;
     let aclaracion = '';
+    let datoContactoFaltante: InterpretacionFase1['datoContactoFaltante'];
     let urgente = false, presencial = false;
     let comentario = '';
     let seguimientoSintomas = '';
@@ -295,6 +296,7 @@ export const responderFase1 = async (req: AuthRequest, res: Response): Promise<v
         urgente = interpretacion.alertaUrgente === true;
         presencial = interpretacion.alertaPresencial === true;
         aclaracion = interpretacion.aclaracion?.slice(0, 600) || '';
+        datoContactoFaltante = interpretacion.datoContactoFaltante;
         let cambios = 0;
         for (const item of interpretacion.respuestas) {
           const q = estado.preguntas.find(p => p.id === item.id);
@@ -365,7 +367,7 @@ export const responderFase1 = async (req: AuthRequest, res: Response): Promise<v
       }
       // El modelo no puede anunciar otra pregunta mientras esta siga pendiente.
       // El texto, las opciones y el widget corresponden siempre al mismo ID y type.
-      if (!aceptada && pregunta) payload.respuesta = seguimientoSintomas || aclararPregunta(pregunta, mensajeUsuario, estado.historial);
+      if (!aceptada && pregunta) payload.respuesta = seguimientoSintomas || aclararPregunta(pregunta, mensajeUsuario, estado.historial, datoContactoFaltante);
       else if (aceptada && editando && accion !== 'confirmar' && accion !== 'regenerar_cierre') comentario = 'He actualizado la información. ';
       else if (aceptada && pregunta?.id === 's01_contacto_emergencia' && declaracionSinContacto(r.s01_contacto_emergencia)) {
         comentario = 'Está bien, lo dejamos registrado sin contacto de emergencia. ';

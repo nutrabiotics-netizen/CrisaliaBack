@@ -350,15 +350,21 @@ const textos: Record<string, string> = {
   s03_disposicion: 'Para avanzar hacia esos objetivos, ¿cómo te sientes ante la idea de hacer cambios en tus hábitos?',
 };
 
-export function aclararPregunta(q: PreguntaFase1, mensaje: string, historial: { rol: string; texto: string }[]): string {
+export type DatoContactoFaltante = 'nombre' | 'telefono' | 'telefono_ambiguo';
+
+export function aclararPregunta(q: PreguntaFase1, mensaje: string, _historial: { rol: string; texto: string }[], datoContactoFaltante?: DatoContactoFaltante): string {
   if (q.id === 's01_contacto_emergencia') {
+    // El intérprete entiende grupos hablados y el contexto de turnos anteriores.
+    // La aclaración solo elige un dato pendiente; no guarda ni inventa el contacto.
+    if (datoContactoFaltante === 'nombre') return 'Ya tengo el número. ¿Cómo se llama la persona a la que podemos contactar?';
+    if (datoContactoFaltante === 'telefono_ambiguo') return 'El teléfono no quedó claro. ¿Puedes repetirlo en grupos con una breve pausa entre ellos o escribirlo?';
+    if (datoContactoFaltante === 'telefono') return 'Para guardar ese contacto me falta su número de teléfono. ¿Cuál es? Si no tienes contacto de emergencia o prefieres no compartirlo, puedes decirlo.';
     const texto = norm(mensaje);
     const tieneTelefono = mensaje.replace(/\D/g, '').length >= 7;
-    const ultimaIA = [...historial].reverse().find(m => m.rol === 'ia')?.texto || '';
     if (!tieneTelefono && !/no (?:tengo|se|conozco).*(?:numero|telefono)/.test(texto)) {
       return 'Para guardar ese contacto me falta su número de teléfono. ¿Cuál es? Si no tienes contacto de emergencia o prefieres no compartirlo, puedes decirlo.';
     }
-    if (tieneTelefono && !/[a-záéíóúñ]/i.test(mensaje) && !/numero de telefono/i.test(ultimaIA)) {
+    if (tieneTelefono) {
       return 'Ya tengo el número. ¿Cómo se llama la persona a la que podemos contactar?';
     }
     return 'Podemos dejar el contacto sin registrar si no tienes uno o prefieres no compartirlo. Si deseas agregarlo, indícame el nombre y un teléfono de esa persona.';

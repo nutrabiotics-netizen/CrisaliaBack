@@ -290,6 +290,41 @@ test('interpretador rechaza JSON incompleto y max_tokens, conserva valores canó
   response = { stopReason: 'end_turn', output: { message: { content: [{ text: '{"respuestas":[{"id":"s01_talla","valor":175}],"aclaracion":null}' }] } } };
   assert.equal((await interpreter.interpretarTurnoFase1(input)).respuestas[0].valor, 175);
 });
+
+test('contacto usa salida estructurada y nunca guarda una respuesta parcial o una herramienta ajena', async () => {
+  let response, command;
+  const interpreter = load('src/services/ai/fase1Interpreter.ts', {
+    '@aws-sdk/client-bedrock-runtime': { BedrockRuntimeClient: class { async send() { return response; } },
+      ConverseCommand: class { constructor(input) { command = input; } } }, '../../utils/errors': errors,
+    './fase1Flow': flow, './fase1Catalogo': { SECCION_11_DISFUNCIONES: 'Catálogo de referencia' },
+  });
+  const input = { mensaje: 'Teléfono sintético', pregunta: { id: 's01_contacto_emergencia', type: 'text' },
+    preguntas: [], respuestas: {}, historial: [], editando: false };
+  const tool = data => ({ stopReason: 'tool_use', output: { message: { content: [
+    { text: 'Explicación previa del modelo que no es JSON.' },
+    { toolUse: { name: 'interpretar_contacto_emergencia', input: data } }
+  ] } } });
+  response = tool({ respuestas: [{ id: input.pregunta.id, valor: 'Sin nombre, 3112500048' }], datoContactoFaltante: 'nombre' });
+  const partial = await interpreter.interpretarTurnoFase1(input);
+  assert.equal(command.toolConfig.toolChoice.tool.name, 'interpretar_contacto_emergencia');
+  assert.equal(partial.respuestas.length, 0);
+  assert.equal(partial.datoContactoFaltante, 'nombre');
+  response = tool({ respuestas: [{ id: input.pregunta.id, valor: 'Persona Sintética, 3112500048' }], datoContactoFaltante: null });
+  assert.equal((await interpreter.interpretarTurnoFase1(input)).respuestas[0].valor, 'Persona Sintética, 3112500048');
+  for (const invalid of [
+    { respuestas: [], datoContactoFaltante: 'siguiente_pregunta' },
+    { respuestas: [{ id: 's01_talla', valor: '175' }] },
+    { respuestas: [{ id: input.pregunta.id, valor: 3112500048 }] },
+    { respuestas: [{ id: input.pregunta.id, valor: 'Uno, 3112500048' }, { id: input.pregunta.id, valor: 'Otro, 3000000000' }] },
+  ]) {
+    response = tool(invalid);
+    await assert.rejects(interpreter.interpretarTurnoFase1(input), e => e.statusCode === 503);
+  }
+  response = tool({ respuestas: [] }); response.output.message.content[1].toolUse.name = 'otra';
+  await assert.rejects(interpreter.interpretarTurnoFase1(input), e => e.statusCode === 503);
+  response = tool({ respuestas: [] }); response.stopReason = 'max_tokens';
+  await assert.rejects(interpreter.interpretarTurnoFase1(input), e => e.statusCode === 503);
+});
 test('una respuesta que cubre varios campos avanza sin volver a preguntarlos', async () => {
   const h = harness(); await h.send('Tengo dolor');
   h.interpretWith(() => ({ respuestas: [{ id: 's01_ocupacion', valor: 'Oficina' }, { id: 's01_anos_ocupacion', valor: '5' }, { id: 's01_jornada', valor: 'remoto' }] }));
@@ -326,6 +361,52 @@ test('contacto incompleto no es aceptado aunque el modelo lo extraiga', () => {
   const q = sections.s01.questions.find(q => q.id === 's01_contacto_emergencia');
   assert.equal(flow.normalizarRespuesta(q, 'Persona de Prueba').valido, false);
   assert.equal(flow.normalizarRespuesta(q, 'Persona de Prueba, +57 300 000 0000').valido, true);
+});
+
+test('teléfono dictado en grupos pide solo el nombre y después guarda ambos sin repetir el teléfono', async () => {
+  const h = harness({ interpret: accepted }); await hastaContacto(h);
+  const telefono = 'Su número es tres once doscientos cincuenta cero cero cuarenta y ocho';
+  h.interpretWith(() => ({ respuestas: [], datoContactoFaltante: 'nombre', aclaracion: '¿Cómo se llama?' }));
+  await h.send(telefono);
+  assert.equal(h.last.questionId, 's01_contacto_emergencia');
+  assert.equal(h.doc.respuestas.s01_contacto_emergencia, undefined);
+  assert(h.last.respuesta.includes('Ya tengo el número'));
+  assert(h.last.respuesta.includes('Cómo se llama'));
+  assert(!h.last.respuesta.includes('me falta su número'));
+  // El historial conservado permite continuar tras una recarga con el nombre.
+  const resumed = harness({ doc: h.doc, interpret: input => {
+    assert(input.historial.some(m => m.rol === 'usuario' && m.texto === telefono));
+    return { respuestas: [{ id: 's01_contacto_emergencia', valor: 'Persona Sintética, 3112500048' }] };
+  } });
+  await resumed.send('', { accion: 'reanudar', requestId: 'recargar-contacto-voz' });
+  const saved = await resumed.send('Se llama Persona Sintética', { requestId: 'nombre-contacto-voz' });
+  assert.equal(saved.statusCode, 200);
+  assert.equal(resumed.doc.respuestas.s01_contacto_emergencia, 'Persona Sintética, 3112500048');
+  assert.equal(resumed.last.questionId, 's01_como_nos_conociste');
+});
+
+test('un grupo telefónico ambiguo se aclara sin guardar ni completar números por su cuenta', async () => {
+  const h = harness({ interpret: accepted }); await hastaContacto(h);
+  h.interpretWith(() => ({ respuestas: [], datoContactoFaltante: 'telefono_ambiguo',
+    aclaracion: '¿Cómo nos conociste?' }));
+  await h.send('tres once dosciencuenta');
+  assert.equal(h.last.questionId, 's01_contacto_emergencia');
+  assert.equal(h.doc.respuestas.s01_contacto_emergencia, undefined);
+  assert(h.last.respuesta.includes('teléfono no quedó claro'));
+  assert(!h.last.respuesta.includes('Cómo nos conociste'));
+  h.interpretWith(() => ({ respuestas: [], datoContactoFaltante: 'nombre' }));
+  await h.send('3112500048');
+  assert(h.last.respuesta.includes('Cómo se llama'));
+  assert.equal(h.doc.respuestas.s01_contacto_emergencia, undefined);
+});
+
+test('la aclaración de contacto no cambia otras preguntas y reconoce cifras tras pedir el teléfono', () => {
+  const q = sections.s01.questions.find(q => q.id === 's01_contacto_emergencia');
+  const history = [{ rol: 'ia', texto: 'Para guardar ese contacto me falta su número de teléfono. ¿Cuál es?' }];
+  assert(flow.aclararPregunta(q, 'Es el 3112500048', history).includes('Cómo se llama'));
+  assert(flow.aclararPregunta(q, 'Persona Sintética', history, 'telefono').includes('me falta su número'));
+  const other = { id: 'otra', text: 'Otra pregunta', type: 'text' };
+  assert(!flow.aclararPregunta(other, 'Dato', history, 'nombre').includes('número'));
 });
 test('corregir el motivo principal actualiza el resumen original sin volver a preguntar datos generales', async () => {
   const h = harness({ interpret: accepted }); await complete(h);
