@@ -6,6 +6,7 @@
 import { Response } from 'express';
 import { AuthRequest } from '../../../middleware/auth';
 import { countCie10, getCie10ByCode, searchCie10 } from '../../../services/cie10/cie10Service';
+import { handleError } from '../../../utils/errors';
 
 /** GET /:rolePrefix/cie10/search?q=...&limit=20 */
 export const buscarCie10 = async (req: AuthRequest, res: Response): Promise<void> => {
@@ -20,9 +21,8 @@ export const buscarCie10 = async (req: AuthRequest, res: Response): Promise<void
 
     const items = await searchCie10(q, limit);
     res.status(200).json({ success: true, items });
-  } catch (err) {
-    console.error('[Cie10][buscar]', err);
-    res.status(500).json({ success: false, message: 'Error al buscar diagnósticos' });
+  } catch (err: any) {
+    handleError(err, res);
   }
 };
 
@@ -40,9 +40,8 @@ export const obtenerCie10 = async (req: AuthRequest, res: Response): Promise<voi
       return;
     }
     res.status(200).json({ success: true, item });
-  } catch (err) {
-    console.error('[Cie10][obtener]', err);
-    res.status(500).json({ success: false, message: 'Error al obtener el diagnóstico' });
+  } catch (err: any) {
+    handleError(err, res);
   }
 };
 
@@ -51,8 +50,7 @@ export const statsCie10 = async (_req: AuthRequest, res: Response): Promise<void
   try {
     const total = await countCie10();
     res.status(200).json({ success: true, total });
-  } catch (err) {
-    console.error('[Cie10][stats]', err);
-    res.status(500).json({ success: false, message: 'Error al obtener stats' });
+  } catch (err: any) {
+    handleError(err, res);
   }
 };

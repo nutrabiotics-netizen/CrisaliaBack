@@ -148,6 +148,7 @@ import './models/ConfiguracionNotificacionesMedico';
 import './models/Notificacion';
 import './models/CompartirHistorial';
 import './models/RegistroRDA';
+import './models/Cie10';
 // import './models/ConsultaRapida';
 // Fase 5
 import {
