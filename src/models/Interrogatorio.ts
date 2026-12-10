@@ -3,6 +3,7 @@ import mongoose, { Schema, Document } from 'mongoose';
 export interface IInterrogatorio extends Document {
   pacienteId: mongoose.Types.ObjectId;
   tipo: 'primera_vez' | 'control';
+  conexionOrigen?: import('../services/paciente/conexionOrigen').ConexionOrigen;
   estado: 'en_proceso' | 'completado' | 'pendiente';
   progreso: number;
   respuestas: Record<string, any>;
@@ -43,6 +44,7 @@ export interface IInterrogatorio extends Document {
     textoAnalisis: string;
     json: any;
     generadoEn: Date;
+    politicaProductos?: { version: number; conexionOrigen: number | null; permitidos: boolean };
   };
   notasMedico?: string;
   notasHistorial?: Array<{ texto: string; creadoEn: Date }>;
@@ -69,6 +71,7 @@ const InterrogatorioSchema = new Schema<IInterrogatorio>(
       required: true,
       default: 'primera_vez'
     },
+    conexionOrigen: { type: Number, enum: [1, 2, 3], immutable: true },
     estado: {
       type: String,
       enum: ['en_proceso', 'completado', 'pendiente'],

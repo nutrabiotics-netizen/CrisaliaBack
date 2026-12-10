@@ -61,6 +61,7 @@ function harness(options = {}) {
   const controller = load('src/controllers/paciente/fase1Controller.ts', {
     crypto: require('node:crypto'), '../../models/Paciente': { findById: () => ({ select: () => query(() => clone(options.patient || patient)) }) },
     '../../models/Interrogatorio': model, '../../utils/errors': errors, '../../utils/buscarCIUO': { buscarCIUO: options.ciuo || (() => []), obtenerCIUO: catalogo.obtenerCIUO },
+    '../../services/paciente/conexionOrigen': load('src/services/paciente/conexionOrigen.ts'),
     '../../utils/buscarCIE10': cie10,
     '../../services/ai/antecedentesCIE10': require('./antecedentes-harness.cjs').semantic,
     '../../services/ai/medicamentosReferidos': require('./antecedentes-harness.cjs').medicamentos,
@@ -578,6 +579,7 @@ test('las rutas de lectura devuelven el estado para reanudar y la versión neces
     '../../../services/paciente/registroRDAInicialService': { guardarRDAInicial: async () => ({ _id: 'rda-sintetico' }) },
     '../fase2Controller': {},
     '../../../services/paciente/reinicioFase2Flow': {},
+    '../../../services/paciente/conexionOrigen': load('src/services/paciente/conexionOrigen.ts'),
   });
   const response = () => ({ status(c) { this.statusCode = c; return this; }, json(body) { this.body = body; } });
   const lista = response(); await controller.obtenerInterrogatorios({ userId: 'synthetic-patient', query: {} }, lista);
@@ -1023,6 +1025,7 @@ test('entrevistas abiertas reciben las opciones nuevas al reanudar y listar, sin
     '../../../services/ai/cuerpoConChatService': {}, '../../../services/ai/fase1Flow': flow,
     '../../../services/paciente/registroRDAInicialService': { guardarRDAInicial: async () => {} },
     '../fase2Controller': {}, '../../../services/paciente/reinicioFase2Flow': {},
+    '../../../services/paciente/conexionOrigen': load('src/services/paciente/conexionOrigen.ts'),
   });
   const res = { status(c) { this.statusCode = c; return this; }, json(body) { this.body = body; } };
   await controller.obtenerInterrogatorios({ userId: 'synthetic-patient', query: {} }, res);

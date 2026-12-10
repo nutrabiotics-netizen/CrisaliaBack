@@ -14,6 +14,7 @@ function load(file, deps = {}, env = {}) {
     console: { log() {}, warn() {}, info() {}, error() {} }, process: { env, cwd: () => root },
     require: id => { if (Object.hasOwn(deps, id)) return deps[id];
       if (file === 'src/controllers/paciente/interrogatorio/interrogatorioController.ts' && id === '../../../services/ai/anamnesisOrchestratorService') return { cargarSecciones: orchestrator.cargarSecciones };
+      if (id === '../../../services/paciente/conexionOrigen') return load('src/services/paciente/conexionOrigen.ts');
       throw Error('Unexpected import '+id); } }, { filename: file });
   return module.exports;
 }

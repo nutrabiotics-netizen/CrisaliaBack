@@ -15,6 +15,8 @@
  */
 
 import { BedrockAgentRuntimeClient, InvokeAgentCommand } from '@aws-sdk/client-bedrock-agent-runtime';
+import { randomUUID } from 'crypto';
+import { instruccionesProductosPronostico, limitarSeriesPronostico, type ConexionOrigen } from '../paciente/conexionOrigen';
 import type { TracePart } from '@aws-sdk/client-bedrock-agent-runtime';
 import { LectorRecomendaciones, type CategoriaRecomendacion, type ItemRecomendacion } from './recomendacionStream';
 
@@ -463,9 +465,10 @@ export async function generarPerfilRadar(params: {
   respuestasS03: Record<string, any>;
   respuestasCompletas?: Record<string, any>;
   interrogatorioId: string;
+  conexionOrigen?: ConexionOrigen;
   timeoutMs?: number;
 }): Promise<{ textoAnalisis: string; perfilRadar: any | null }> {
-  const { respuestasS01, respuestasS03, respuestasCompletas, interrogatorioId, timeoutMs } = params;
+  const { respuestasS01, respuestasS03, respuestasCompletas, interrogatorioId, timeoutMs, conexionOrigen } = params;
 
   const CAMPOS_EXCLUIDOS = new Set(['historialChat', 'mensajeFinal', 'causas', 'zonasDolor', 'estado_confirmado']);
   const ESCALA: Record<number, string> = { 0: 'nunca', 1: 'leve', 2: 'moderado', 3: 'intenso' };
@@ -504,7 +507,8 @@ export async function generarPerfilRadar(params: {
     }
   }
 
-  const prompt = `Necesito el puntaje por eje de este caso:
+  const prompt = `${instruccionesProductosPronostico(conexionOrigen)}
+Necesito el puntaje por eje de este caso:
 
 DATOS GENERALES DEL PACIENTE (s01):
 ${serializarRespuestas(respuestasS01) || '(no disponibles)'}
@@ -520,7 +524,8 @@ Al final, el bloque JSON en este formato exacto:
 ===FIN_PERFIL_RADAR_JSON===`;
 
   const raw = await invokeCrisaliaAgent(prompt, {
-    sessionId: `radar-${interrogatorioId}`,
+    // Una generación nueva no debe heredar recomendaciones de sesiones anteriores.
+    sessionId: `radar-${interrogatorioId}-${randomUUID()}`,
     timeoutMs: timeoutMs ?? 120000,
   });
 
@@ -534,7 +539,7 @@ Al final, el bloque JSON en este formato exacto:
     .replace(/===PERFIL_RADAR_JSON===[\s\S]*?===FIN_PERFIL_RADAR_JSON===/g, '')
     .trim();
 
-  return { textoAnalisis, perfilRadar };
+  return { textoAnalisis, perfilRadar: limitarSeriesPronostico(perfilRadar, conexionOrigen) };
 }
 
 export const INSTRUCCIONES_CONCENTRACION_RECOMENDACIONES = `CONCENTRACIÓN DE MEDICAMENTOS Y SUPLEMENTOS:

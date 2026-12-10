@@ -11,6 +11,7 @@ import { leerMedicamentos } from '../../services/ai/medicamentosReferidos';
 import { buscarCUM, obtenerCUM } from '../../utils/buscarCUM';
 import { buscarCIUO, obtenerCIUO } from '../../utils/buscarCIUO';
 import { registrarAccion } from '../../utils/auditoriaHelper';
+import { normalizarConexionOrigen } from '../../services/paciente/conexionOrigen';
 import { cargarSecciones } from '../../services/ai/anamnesisOrchestratorService';
 import { interpretarTurnoFase1, generarCierrePersonalizadoFase1, type InterpretacionFase1 } from '../../services/ai/fase1Interpreter';
 import { conversarSintomas } from '../../services/ai/sintomasConversacion';
@@ -64,6 +65,8 @@ export const responderFase1 = async (req: AuthRequest, res: Response): Promise<v
     if (!pacienteId) throw new AppError('No autenticado', 401);
     const { mensajeUsuario, interrogatorioId, requestId, version, questionId, accion, valorRespuesta } = req.body;
     const zonas = req.body.zonasDolorMarcadas;
+    const conexionOrigen = normalizarConexionOrigen(req.body.conexionOrigen);
+    if (req.body.conexionOrigen !== undefined && conexionOrigen === undefined) throw new AppError('Conexión de origen inválida', 400);
     if (interrogatorioId !== undefined && (typeof interrogatorioId !== 'string' || !/^[a-f\d]{24}$/i.test(interrogatorioId))) throw new AppError('Interrogatorio inválido', 400);
     if (accion !== 'reanudar' && (typeof mensajeUsuario !== 'string' || !mensajeUsuario.trim() || mensajeUsuario.length > 16000 ||
       typeof requestId !== 'string' || !requestId || requestId.length > 100)) throw new AppError('Mensaje y requestId requeridos', 400);
@@ -113,7 +116,7 @@ export const responderFase1 = async (req: AuthRequest, res: Response): Promise<v
       // Crear la sesión antes de interpretar. Una recarga nunca confunde este documento con fase 2.
       if (!doc) {
         doc = await Interrogatorio.findOneAndUpdate({ pacienteId, tipo: 'primera_vez', estado: { $in: ['pendiente', 'en_proceso'] } },
-          { $setOnInsert: { pacienteId, tipo: 'primera_vez', estado: 'en_proceso', progreso: 0, respuestas: r, fase1: estado, creadoPor: pacienteId, creadoPorRol: 'Paciente' } },
+          { $setOnInsert: { pacienteId, tipo: 'primera_vez', conexionOrigen, estado: 'en_proceso', progreso: 0, respuestas: r, fase1: estado, creadoPor: pacienteId, creadoPorRol: 'Paciente' } },
           { upsert: true, new: true }).lean();
         if (!doc) throw new AppError('No se pudo crear la sesión', 503);
         if (doc.fase1?.version !== 0 || doc.fase1.turnos.length) throw new AppError('Ya hay una entrevista activa. Recarga para retomarla.', 409);

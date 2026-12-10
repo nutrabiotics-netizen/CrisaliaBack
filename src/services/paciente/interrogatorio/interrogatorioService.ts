@@ -3,6 +3,7 @@ import openaiService from '../../openai/openaiService';
 import { AIService } from '../../ai/AIService';
 import { notificarMedicoProgresoAnamnesis } from '../../notifications/medicoNotificacionService';
 import { filtroGeneracionFase2 } from '../reinicioFase2Flow';
+import type { ConexionOrigen } from '../conexionOrigen';
 
 export interface RespuestaInterrogatorio {
   preguntaId: string;
@@ -13,6 +14,7 @@ export interface RespuestaInterrogatorio {
 export interface CrearInterrogatorioData {
   pacienteId: string;
   tipo?: 'primera_vez' | 'control';
+  conexionOrigen?: ConexionOrigen;
   creadoPor?: string;
   creadoPorRol?: string;
 }
@@ -28,6 +30,7 @@ class InterrogatorioService {
     const interrogatorio = await Interrogatorio.create({
       pacienteId: data.pacienteId,
       tipo: data.tipo || 'primera_vez',
+      conexionOrigen: data.conexionOrigen,
       estado: 'en_proceso',
       progreso: 0,
       respuestas: {},

@@ -15,7 +15,7 @@ const ready=[...tool('LLamarAgenteTerapeutico','[EVALUACION_TERAPEUTICA_AGRUPADA
 function harness(factory){
  const calls=[];
  const sdk={InvokeAgentCommand:class{constructor(input){this.input=input;}},BedrockAgentRuntimeClient:class{async send(command,options){calls.push(command.input);return {completion:factory(options.abortSignal)};}}};
- const service=load('crisaliaAgentService',id=>id==='./recomendacionStream'?parser:sdk);
+ const service=load('crisaliaAgentService',id=>id==='./recomendacionStream'?parser:id==='crypto'?require('node:crypto'):id==='../paciente/conexionOrigen'?load('../paciente/conexionOrigen'):sdk);
  return {service,calls};
 }
 test('emite solo objetos completos, incluso con escapes y caracteres separados por fragmentos',()=>{

@@ -9,6 +9,7 @@ import { cargarSecciones } from '../../../services/ai/anamnesisOrchestratorServi
 import { guardarRDAInicial } from '../../../services/paciente/registroRDAInicialService';
 import { cancelarPreparacionFase2, responderFase2 } from '../fase2Controller';
 import { filtroGeneracionFase2, solicitudDeGeneracionActual } from '../../../services/paciente/reinicioFase2Flow';
+import { normalizarConexionOrigen, permiteProductosPronostico } from '../../../services/paciente/conexionOrigen';
 
 export const crearInterrogatorio = async (req: AuthRequest, res: Response): Promise<void> => {
   try {
@@ -23,6 +24,11 @@ export const crearInterrogatorio = async (req: AuthRequest, res: Response): Prom
     }
 
     const { tipo } = req.body;
+    const conexionOrigen = normalizarConexionOrigen(req.body.conexionOrigen);
+    if (req.body.conexionOrigen !== undefined && conexionOrigen === undefined) {
+      res.status(400).json({ success: false, message: 'Conexión de origen inválida' });
+      return;
+    }
 
     // Verificar si ya existe un interrogatorio activo del mismo tipo
     const interrogatorioActivo = await interrogatorioService.obtenerInterrogatorioActivo(
@@ -46,6 +52,7 @@ export const crearInterrogatorio = async (req: AuthRequest, res: Response): Prom
     const interrogatorio = await interrogatorioService.crearInterrogatorio({
       pacienteId,
       tipo: tipo || 'primera_vez',
+      conexionOrigen,
       creadoPor: pacienteId,
       creadoPorRol: 'Paciente'
     });
@@ -60,6 +67,7 @@ export const crearInterrogatorio = async (req: AuthRequest, res: Response): Prom
       {
         pacienteId: interrogatorio.pacienteId.toString(),
         tipo: interrogatorio.tipo,
+        conexionOrigen: interrogatorio.conexionOrigen,
         estado: interrogatorio.estado
       }
     );
@@ -129,6 +137,7 @@ export const obtenerInterrogatorios = async (req: AuthRequest, res: Response): P
         fase1: i.fase1 ? actualizarParentescosFamiliares(i.fase1, preguntaFamiliar) : undefined,
         fase2: i.fase2,
         fase2Generacion: i.fase2Generacion || 0,
+        conexionOrigen: i.conexionOrigen,
         progresoFase1: i.fase1 ? calcularProgresoFase1(i.fase1, i.respuestas || {}) : undefined,
         createdAt: i.createdAt,
         updatedAt: i.updatedAt
@@ -555,6 +564,7 @@ export const generarPerfilRadarInterrogatorio = async (req: AuthRequest, res: Re
       respuestasS03,
       respuestasCompletas: tieneDataFase2 ? respuestas : undefined,
       interrogatorioId: String(interrogatorioId),
+      conexionOrigen: interrogatorio.conexionOrigen,
       timeoutMs: 300000, // 5 minutos
     });
 
@@ -563,6 +573,8 @@ export const generarPerfilRadarInterrogatorio = async (req: AuthRequest, res: Re
       textoAnalisis,
       json: perfilRadar,
       generadoEn: new Date(),
+      politicaProductos: { version: 1, conexionOrigen: interrogatorio.conexionOrigen ?? null,
+        permitidos: permiteProductosPronostico(interrogatorio.conexionOrigen) },
     };
     await Interrogatorio.findOneAndUpdate({ _id: interrogatorio._id, pacienteId, ...filtroGeneracionFase2(interrogatorio),
       'fase2Reinicio.pendiente': { $ne: true } }, { $set: { perfilRadar: radarGuardado } });
