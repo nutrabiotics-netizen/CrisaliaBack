@@ -17,11 +17,16 @@ export const prellenadoHCConsulta = async (req: AuthRequest, res: Response): Pro
   try {
     let cita = await Cita.findOne(filtro).select('pacienteId estado +prellenadoHCIA').lean();
     if (!cita) { res.status(404).json({ message: 'Cita no encontrada.' }); return; }
+    const diagnosticosPendientes = (dato: any) => !['cancelada', 'completada'].includes(cita!.estado) && dato?.estado === 'completado' && dato.version === 3 &&
+      Array.isArray(dato.campos?.diagnosticos) && dato.campos.diagnosticos.length === 0;
+    const clasificacionPendiente = (dato: any) => !['cancelada', 'completada'].includes(cita!.estado) && dato?.estado === 'completado' && [3, 4].includes(dato.version) &&
+      Array.isArray(dato.campos?.diagnosticos) && dato.campos.diagnosticos.some((d: any) => !d?.tipo || !d?.relacionado);
     const estadoGuardado = async (dato: any) => {
+      if (diagnosticosPendientes(dato) || clasificacionPendiente(dato)) return 'incompleto';
       if (dato?.estado === 'procesando' && Date.now() - new Date(dato.iniciadoEn).getTime() > 120000) return 'fallido';
       // Los resultados anteriores no comprobaban cobertura. Revisar el mismo
       // interrogatorio de origen, sin regenerar ni cambiar el registro al leerlo.
-      if (dato?.estado === 'completado' && dato.version !== 2 && dato.interrogatorioId) {
+      if (dato?.estado === 'completado' && (dato.version ?? 1) < 2 && dato.interrogatorioId) {
         const origen = await Interrogatorio.findOne({ _id: dato.interrogatorioId, pacienteId: cita!.pacienteId }).select('respuestas').lean();
         if (origen && camposFaltantesPrellenadoHC(dato.campos ?? {}, respuestasParaPrellenado(origen.respuestas)).length) return 'incompleto';
       }
@@ -32,6 +37,8 @@ export const prellenadoHCConsulta = async (req: AuthRequest, res: Response): Pro
       res.status(estado === 'procesando' ? 202 : 200).json({ success: true, data: {
         estado, revision: dato?.iniciadoEn ? new Date(dato.iniciadoEn).toISOString() : undefined,
         ...(estado === 'completado' ? { campos: dato.campos ?? {}, modelo: dato.modelo, camposAnteriores: dato.camposAnteriores } : {}),
+        ...(diagnosticosPendientes(dato) ? { campos: dato.campos, motivoReintento: 'diagnosticos' } : {}),
+        ...(clasificacionPendiente(dato) ? { campos: dato.campos, motivoReintento: 'clasificacion' } : {}),
       } });
     };
     const anterior = cita.prellenadoHCIA;
@@ -44,13 +51,13 @@ export const prellenadoHCConsulta = async (req: AuthRequest, res: Response): Pro
       res.status(409).json({ message: 'Esta cita ya no admite el llenado inicial.' }); return;
     }
     const iniciadoEn = new Date(Math.max(Date.now(), new Date(anterior?.iniciadoEn ?? 0).getTime() + 1));
-    const camposAnteriores = anterior?.camposAnteriores ?? anterior?.campos;
+    const camposAnteriores = anterior?.campos ?? anterior?.camposAnteriores;
     // Comparar también la revisión evita que dos clics reintenten el mismo fallo.
     const condicion = reintentar ? { 'prellenadoHCIA.estado': anterior!.estado, 'prellenadoHCIA.iniciadoEn': anterior!.iniciadoEn }
       : { 'prellenadoHCIA.estado': { $exists: false } };
     const tomada = await Cita.findOneAndUpdate({ ...filtro, ...condicion,
       estado: { $nin: ['cancelada', 'completada'] } },
-    { $set: { prellenadoHCIA: { estado: 'procesando', iniciadoEn, modelo: MODELO_PRELLENADO_HC, version: 2,
+    { $set: { prellenadoHCIA: { estado: 'procesando', iniciadoEn, modelo: MODELO_PRELLENADO_HC, version: 5,
       ...(camposAnteriores ? { camposAnteriores } : {}) } } }, { new: true }).lean();
     if (!tomada) {
       cita = await Cita.findOne(filtro).select('pacienteId estado +prellenadoHCIA').lean();
@@ -72,7 +79,7 @@ export const prellenadoHCConsulta = async (req: AuthRequest, res: Response): Pro
       const preguntas = preguntasParaPrellenado(respuestas, [...catalogo, ...(interrogatorio?.fase1?.preguntas ?? []), ...(interrogatorio?.fase2?.preguntas ?? [])]);
       const campos = await generarPrellenadoHC({ respuestas, preguntas, datosRDADeclarados: rda });
       if (camposFaltantesPrellenadoHC(campos, respuestas).length) throw new Error('PRELLENADO_INCOMPLETO');
-      const resultado = { estado: 'completado', campos, camposAnteriores, iniciadoEn, version: 2, modelo: MODELO_PRELLENADO_HC };
+      const resultado = { estado: 'completado', campos, camposAnteriores, iniciadoEn, version: 5, modelo: MODELO_PRELLENADO_HC };
       await Cita.updateOne(filtroGeneracion, { $set: { 'prellenadoHCIA.estado': resultado.estado, 'prellenadoHCIA.campos': campos,
         'prellenadoHCIA.interrogatorioId': interrogatorio?._id, 'prellenadoHCIA.completadoEn': new Date() } });
       await responder(resultado);

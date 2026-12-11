@@ -50,6 +50,7 @@ export async function searchCie10(query: string, limit = 20): Promise<Cie10Searc
     })
       .sort({ esCabecera: 1, codigo: 1 })
       .limit(limit)
+      .maxTimeMS(5000)
       .lean<ICie10[]>();
     return (docs as unknown as ICie10[]).map(toDTO);
   }
@@ -61,6 +62,7 @@ export async function searchCie10(query: string, limit = 20): Promise<Cie10Searc
   )
     .sort({ score: { $meta: 'textScore' } })
     .limit(limit)
+    .maxTimeMS(5000)
     .lean<ICie10[]>();
 
   if (textDocs.length > 0) {
@@ -77,6 +79,7 @@ export async function searchCie10(query: string, limit = 20): Promise<Cie10Searc
     ]
   })
     .limit(limit)
+    .maxTimeMS(5000)
     .lean<ICie10[]>();
   return (fallback as unknown as ICie10[]).map(toDTO);
 }

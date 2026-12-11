@@ -68,7 +68,7 @@ test('no acepta solo antecedentes cuando hay motivo, síntomas y medidas declara
   assert.deepEqual(flow.camposFaltantesPrellenadoHC(camposCompletos, respuestasCompletas), []);
   assert.deepEqual(flow.requisitosPrellenadoHC({ s03_sintomas_tabla: [null, {}], s01_peso_actual: '', s01_talla: null }), []);
   const schema = flow.esquemaPrellenadoHC(respuestasCompletas).properties.campos;
-  assert.deepEqual(schema.required, ['motivoPrincipal', 'eaSintomas', 'signosVitales']);
+  assert.deepEqual(schema.required, ['motivoPrincipal', 'eaSintomas', 'signosVitales', 'diagnosticos']);
   assert.deepEqual(schema.properties.signosVitales.required, ['peso', 'talla']);
   assert.equal(schema.properties.motivo, undefined);
   assert.equal(schema.additionalProperties, false);
@@ -207,7 +207,8 @@ test('invoca Haiku una sola vez con límite de tiempo y rechaza respuestas trunc
     constructor(c) { config = c; }
     async send(c, o) { count++; command = c.input; options = o; return { stopReason: stop, output: { message: { content: [{ toolUse: { name: 'registrar_borrador_hc', input } }] } } }; }
   } };
-  const servicio = cargar('services/ai/prellenadoHCService.ts', { '@aws-sdk/client-bedrock-runtime': sdk, './prellenadoHCFlow': flow });
+  const servicio = cargar('services/ai/prellenadoHCService.ts', { '@aws-sdk/client-bedrock-runtime': sdk, './prellenadoHCFlow': flow,
+    './diagnosticosPrellenado': { recuperarCandidatosDiagnosticos: async () => [] } });
   assert.equal((await servicio.generarPrellenadoHC({ respuestas: { s03_motivo: 'Síntoma' } })).motivoPrincipal, 'Síntoma referido');
   assert.equal(command.modelId, 'us.anthropic.claude-haiku-4-5-20251001-v1:0');
   assert.equal(config.maxAttempts, 1);
@@ -222,4 +223,176 @@ test('invoca Haiku una sola vez con límite de tiempo y rechaza respuestas trunc
   await assert.rejects(servicio.generarPrellenadoHC({ respuestas: respuestasCompletas }), /PRELLENADO_INCOMPLETO/);
   input = { campos: camposCompletos };
   assert.equal((await servicio.generarPrellenadoHC({ respuestas: respuestasCompletas })).eaSintomas, 'Síntoma de prueba');
+});
+
+function catalogoDiagnosticos(fallar = false) {
+  let consultas = 0;
+  const rows = [
+    { codigo: 'R10.4', descripcion: 'OTROS DOLORES ABDOMINALES Y LOS NO ESPECIFICADOS', activo: true },
+    { codigo: 'I10', descripcion: 'HIPERTENSION ESENCIAL (PRIMARIA)', activo: true, esCabecera: true },
+    { codigo: 'R51', descripcion: 'CEFALEA', activo: true, esCabecera: true },
+    { codigo: 'E11', descripcion: 'Cabecera, no usar', activo: true, esCabecera: true },
+    { codigo: 'E11.9', descripcion: 'DIABETES SIN MENCION DE COMPLICACION', activo: true },
+    { codigo: 'R53', descripcion: 'Código desactivado de prueba', activo: false },
+  ];
+  const Cie10 = { exists(filtro) {
+    assert.equal(filtro.activo, true);
+    return { maxTimeMS(ms) { assert.equal(ms, 5000); return Promise.resolve(rows.find(r => r.activo && new RegExp(filtro.codigo.$regex).test(r.codigo)) ?? null); } };
+  } };
+  const buscar = { searchCie10: async (q, limit) => {
+    consultas++; assert.equal(limit, 12);
+    if (fallar) throw Error('CATALOGO_NO_DISPONIBLE');
+    if (q === 'sin coincidencias') return [];
+    return rows.filter(r => r.activo);
+  } };
+  return { ...cargar('services/ai/diagnosticosPrellenado.ts', { '../../models/Cie10': Cie10, '../cie10/cie10Service': buscar }), get consultas() { return consultas; } };
+}
+
+test('diagnósticos: busca equivalencias y conserva I10/R51 aunque la BD los marque como cabeceras, excluyendo categorías con hijos', async () => {
+  const h = catalogoDiagnosticos();
+  const grupos = await h.recuperarCandidatosDiagnosticos([{ concepto: 'Dolor abdominal', busquedas: ['dolor abdominal', 'dolor de abdomen'], fuentes: ['s03_motivo'] }], { s03_motivo: 'Datos sintéticos' });
+  assert.deepEqual(grupos[0].candidatos.map(d => d.codigo), ['R10.4', 'I10', 'R51', 'E11.9']);
+  const result = h.interpretarSeleccionDiagnosticos({ selecciones: [{ indice: 0, codigo: 'r104', tipo: '02', relacion: 'Principal', requiereRevisionMedica: false }] }, grupos);
+  assert.equal(result[0].descripcion, 'OTROS DOLORES ABDOMINALES Y LOS NO ESPECIFICADOS');
+  assert.ok(result.every(d => d.tipo === '01 Impresión diagnóstica' && d.relacionado === 'Principal' && d.requiereRevisionMedica === true));
+  assert.equal(h.consultas, 2);
+  assert.throws(() => h.interpretarSeleccionDiagnosticos({ selecciones: [{ indice: 0, codigo: 'R10.99' }] }, grupos), /INCOMPLETO/);
+  assert.throws(() => h.interpretarSeleccionDiagnosticos({ selecciones: [] }, grupos), /INCOMPLETO/);
+  assert.deepEqual(h.interpretarSeleccionDiagnosticos({ selecciones: [{ indice: 0, codigo: null }] }, grupos), []);
+});
+
+test('diagnósticos: familiares, fuentes inexistentes, vacías o desconocimiento no se convierten en diagnósticos propios', async () => {
+  const h = catalogoDiagnosticos();
+  const respuestas = { s01_enfermedades_familia: ['Mamá: dato'], s05_dx_metabolicas: { estado: 'no_sabe' }, s05_dx_otras: { estado: 'ninguna' }, s05_dx_cardiovascular: ['Ninguna'], s03_motivo: '' };
+  const propuestas = [...Object.keys(respuestas), 'respuesta_inventada'].map(id => ({ concepto: 'Hipertensión', busquedas: ['hipertension'], fuentes: [id] }));
+  propuestas.push({ concepto: 'Hipertensión', busquedas: ['hipertension'], fuentes: [] });
+  assert.deepEqual(await h.recuperarCandidatosDiagnosticos(propuestas, respuestas), []);
+  await assert.rejects(h.recuperarCandidatosDiagnosticos(undefined, {}), /INCOMPLETO/);
+  assert.equal(h.consultas, 0);
+});
+
+test('diagnósticos: un fallo de catálogo no permite guardar códigos sin contrastar', async () => {
+  const h = catalogoDiagnosticos(true);
+  await assert.rejects(h.recuperarCandidatosDiagnosticos([{ concepto: 'Dolor abdominal', busquedas: ['dolor abdominal'], fuentes: ['s03_motivo'] }], { s03_motivo: 'Dolor abdominal' }), /CATALOGO_NO_DISPONIBLE/);
+});
+
+test('una generación extrae conceptos y luego Haiku selecciona solo entre códigos reales del catálogo', async () => {
+  const h = catalogoDiagnosticos(); let invocaciones = 0;
+  const sdk = { ConverseCommand: class { constructor(input) { this.input = input; } }, BedrockRuntimeClient: class {
+    async send(command) {
+      invocaciones++;
+      if (invocaciones === 2) {
+        assert.equal(command.input.toolConfig.toolChoice.tool.name, 'seleccionar_diagnosticos');
+        const datos = JSON.parse(command.input.messages[0].content[0].text);
+        assert.ok(datos.propuestas[0].candidatos.some(c => c.codigo === 'R10.4'));
+        assert.equal(datos.respuestas.s01_nombre, undefined);
+        assert.deepEqual(datos.preguntas, [{ id: 's03_motivo', texto: 'Motivo de consulta' }]);
+        return { stopReason: 'tool_use', output: { message: { content: [{ toolUse: { name: 'seleccionar_diagnosticos', input: { selecciones: [{ indice: 0, codigo: 'R10.4', tipo: '01', relacion: 'Principal', evidenciaTipo: null }] } } }] } } };
+      }
+      assert.ok(command.input.toolConfig.tools[0].toolSpec.inputSchema.json.properties.campos.required.includes('diagnosticos'));
+      return { stopReason: 'tool_use', output: { message: { content: [{ toolUse: { name: 'registrar_borrador_hc', input: {
+        campos: { motivoPrincipal: 'Dolor abdominal', diagnosticos: [{ concepto: 'Dolor abdominal', busquedas: ['dolor abdominal'], fuentes: ['s03_motivo'], tipo: 'Confirmado' }] }
+      } } }] } } };
+    }
+  } };
+  const servicio = cargar('services/ai/prellenadoHCService.ts', { '@aws-sdk/client-bedrock-runtime': sdk, './prellenadoHCFlow': flow, './diagnosticosPrellenado': h });
+  const campos = await servicio.generarPrellenadoHC({ respuestas: { s03_motivo: 'Dolor abdominal', s01_nombre: 'Identidad que no debe pasar a la selección' },
+    preguntas: [{ id: 's03_motivo', texto: 'Motivo de consulta' }, { id: 's01_nombre', texto: 'Nombre' }] });
+  assert.equal(campos.diagnosticos[0].codigo, 'R10.4');
+  assert.equal(campos.diagnosticos[0].tipo, '01 Impresión diagnóstica');
+  assert.equal(campos.diagnosticos[0].relacionado, 'Principal');
+  assert.equal(invocaciones, 2);
+  assert.equal(h.consultas, 1);
+});
+
+test('un prellenado ya guardado no se vuelve a generar para añadir diagnósticos', async () => {
+  const h = harness({ cache: { estado: 'completado', version: 2, campos: { motivoPrincipal: 'Existente' } } });
+  assert.equal((await h.llamar()).data.campos.diagnosticos, undefined);
+  assert.equal(h.invocaciones, 0);
+});
+
+test('versión 3 sin diagnósticos ofrece reintento explícito, conserva campos y no regenera al leer', async () => {
+  const revision = '2026-12-09T12:00:00.000Z';
+  const campos = { motivoPrincipal: 'Motivo existente', diagnosticos: [] };
+  const h = harness({ cache: { estado: 'completado', version: 3, campos, camposAnteriores: { motivoPrincipal: 'Una revisión aún más antigua' }, iniciadoEn: new Date(revision) }, generar: async () => ({ ...campos, diagnosticos: [{ codigo: 'R51' }] }) });
+  const r = (await h.llamar('GET')).data;
+  assert.equal(r.estado, 'incompleto');
+  assert.equal(r.motivoReintento, 'diagnosticos');
+  assert.deepEqual(r.campos, campos);
+  assert.equal(h.invocaciones, 0);
+  assert.equal((await h.llamar()).data.estado, 'incompleto');
+  assert.equal(h.invocaciones, 0);
+  const nuevo = (await h.llamar('POST', 'medico', citaId, { reintentar: true, revision })).data;
+  assert.equal(nuevo.estado, 'completado');
+  assert.deepEqual(nuevo.camposAnteriores, campos);
+  assert.equal(h.invocaciones, 1);
+  assert.equal((await h.llamar()).data.motivoReintento, undefined);
+});
+
+test('una selección explícitamente vacía de la versión corregida no dispara más generaciones', async () => {
+  const h = harness({ cache: { estado: 'completado', version: 4, campos: { motivoPrincipal: 'Existente', diagnosticos: [] } } });
+  assert.equal((await h.llamar()).data.estado, 'completado');
+  assert.equal(h.invocaciones, 0);
+});
+
+test('una cita finalizada no ofrece recuperar diagnósticos antiguos', async () => {
+  for (const estadoCita of ['completada', 'cancelada']) {
+    const h = harness({ estadoCita, cache: { estado: 'completado', version: 3, campos: { diagnosticos: [] } } });
+    const r = (await h.llamar('GET')).data;
+    assert.equal(r.estado, 'completado');
+    assert.equal(r.motivoReintento, undefined);
+    assert.equal(h.invocaciones, 0);
+  }
+});
+
+test('IA propone los tres tipos y un único principal, exigiendo evidencia literal para confirmar', () => {
+  const h = catalogoDiagnosticos();
+  const respuestas = { s03_motivo: 'Cefalea reciente', s05_dx_cardiovascular: 'Me confirmaron hipertensión esta semana', s05_dx_metabolicas: 'Tengo diabetes diagnosticada desde hace años' };
+  const grupos = [
+    { indice: 0, concepto: 'Cefalea', fuentes: ['s03_motivo'], candidatos: [{ codigo: 'R51', descripcion: 'CEFALEA' }] },
+    { indice: 1, concepto: 'Hipertensión', fuentes: ['s05_dx_cardiovascular'], candidatos: [{ codigo: 'I10', descripcion: 'HIPERTENSION ESENCIAL' }] },
+    { indice: 2, concepto: 'Diabetes', fuentes: ['s05_dx_metabolicas'], candidatos: [{ codigo: 'E11.9', descripcion: 'DIABETES' }] },
+  ];
+  const selecciones = [
+    { indice: 0, codigo: 'R51', tipo: '01', relacion: 'Principal', evidenciaTipo: null },
+    { indice: 1, codigo: 'I10', tipo: '02', relacion: 'Relacionado', evidenciaTipo: { fuente: 's05_dx_cardiovascular', texto: respuestas.s05_dx_cardiovascular } },
+    { indice: 2, codigo: 'E11.9', tipo: '03', relacion: 'Relacionado', evidenciaTipo: { fuente: 's05_dx_metabolicas', texto: respuestas.s05_dx_metabolicas } },
+  ];
+  const resultado = h.interpretarSeleccionDiagnosticos({ selecciones }, grupos, respuestas);
+  assert.deepEqual(resultado.map(d => d.tipo), ['01 Impresión diagnóstica', '02 Confirmado nuevo', '03 Confirmado repetido']);
+  assert.deepEqual(resultado.map(d => d.relacionado), ['Principal', 'Relacionado 1', 'Relacionado 2']);
+  assert.ok(resultado.every(d => d.requiereRevisionMedica));
+  for (const evidenciaTipo of [null, { fuente: 's03_motivo', texto: 'Cefalea reciente' }, { fuente: 's05_dx_cardiovascular', texto: 'Texto inventado' }]) {
+    assert.equal(h.interpretarSeleccionDiagnosticos({ selecciones: selecciones.map((s, i) => i === 1 ? { ...s, evidenciaTipo } : s) }, grupos, respuestas)[1].tipo, '01 Impresión diagnóstica');
+  }
+  assert.throws(() => h.interpretarSeleccionDiagnosticos({ selecciones: selecciones.map(s => ({ ...s, relacion: 'Principal' })) }, grupos, respuestas), /INCOMPLETO/);
+  assert.throws(() => h.interpretarSeleccionDiagnosticos({ selecciones: selecciones.map(s => ({ ...s, relacion: 'Relacionado' })) }, grupos, respuestas), /INCOMPLETO/);
+  assert.throws(() => h.interpretarSeleccionDiagnosticos({ selecciones: selecciones.map(s => ({ ...s, tipo: '04' })) }, grupos, respuestas), /INCOMPLETO/);
+});
+
+test('una clasificación anterior incompleta puede recuperarse explícitamente sin perder los datos previos', async () => {
+  const campos = { motivoPrincipal: 'Motivo existente', diagnosticos: [{ codigo: 'R51', tipo: '01 Impresión diagnóstica', relacionado: '' }] };
+  const revision = '2026-12-11T05:00:00.000Z';
+  const h = harness({ cache: { estado: 'completado', version: 4, campos, iniciadoEn: new Date(revision) }, generar: async () => ({ ...campos, diagnosticos: [{ ...campos.diagnosticos[0], relacionado: 'Principal' }] }) });
+  const antes = (await h.llamar('GET')).data;
+  assert.equal(antes.motivoReintento, 'clasificacion');
+  assert.deepEqual(antes.campos, campos);
+  assert.equal(h.invocaciones, 0);
+  const despues = (await h.llamar('POST', 'medico', citaId, { reintentar: true, revision })).data;
+  assert.equal(despues.campos.diagnosticos[0].relacionado, 'Principal');
+  assert.deepEqual(despues.camposAnteriores, campos);
+  assert.equal((await h.llamar('GET')).data.estado, 'completado');
+  assert.equal(h.invocaciones, 1);
+});
+
+test('el modelo de HC conserva tipos, relaciones, origen y revisión al serializar y volver a cargar', () => {
+  const Model = cargar('models/HistoriaClinica.ts', { mongoose }).default;
+  const diagnosticos = ['01 Impresión diagnóstica', '02 Confirmado nuevo', '03 Confirmado repetido'].map((tipo, i) => ({
+    codigo: ['R51', 'I10', 'E11.9'][i], descripcion: 'Dato sintético', tipo, relacionado: i ? `Relacionado ${i}` : 'Principal',
+    origen: 'prellenado_ia', requiereRevisionMedica: i === 0, fuentes: ['s03_motivo'],
+  }));
+  const doc = new Model({ pacienteId: citaId, medicoId: citaId, citaId, fechaRegistro: new Date(), tipoActividad: 'Control', diagnosticos });
+  assert.equal(doc.validateSync(), undefined);
+  const recargado = Model.hydrate(JSON.parse(JSON.stringify(doc.toObject())));
+  assert.deepEqual(recargado.toObject().diagnosticos.map(({ _id, ...d }) => d), diagnosticos);
 });

@@ -188,6 +188,9 @@ export interface IHistoriaClinica extends Document {
     descripcion: string;
     tipo?: string;
     relacionado?: string;
+    origen?: string;
+    requiereRevisionMedica?: boolean;
+    fuentes?: string[];
   }>;
   
   // Recomendaciones
@@ -376,7 +379,10 @@ const HistoriaClinicaSchema = new Schema<IHistoriaClinica>(
       codigo: String,
       descripcion: String,
       tipo: String,
-      relacionado: String
+      relacionado: String,
+      origen: String,
+      requiereRevisionMedica: Boolean,
+      fuentes: { type: [String], default: undefined }
     }],
     recomendaciones: String,
 
