@@ -17,8 +17,9 @@ import Cita from '../../../models/Cita';
 import Interrogatorio from '../../../models/Interrogatorio';
 import Paciente from '../../../models/Paciente';
 import CompartirHistorial from '../../../models/CompartirHistorial';
-import { handleError } from '../../../utils/errors';
+import { AppError, handleError } from '../../../utils/errors';
 import { registrarAccion } from '../../../utils/auditoriaHelper';
+import { prepararAnalisisHormonal, type FaseHormonal } from '../../../services/ai/hormonalFlow';
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -44,6 +45,37 @@ async function verificarPacienteDelMedico(
 
 // ─── Controladores ───────────────────────────────────────────────────────────
 
+/** Recupera trabajos fallidos o permite generar el hormonal de entrevistas anteriores, siempre con autorización clínica. */
+export const reintentarAnalisisHormonal = async (req: AuthRequest, res: Response): Promise<void> => {
+  try {
+    const fase = req.body?.fase as FaseHormonal;
+    if (fase !== 'fase1' && fase !== 'fase2') throw new AppError('Fase inválida.', 400);
+    if (!req.userId) throw new AppError('No autorizado.', 401);
+    const doc = await Interrogatorio.findById(req.params.interrogatorioId).select('+fuentesHormonal').lean();
+    if (!doc) throw new AppError('Interrogatorio no encontrado.', 404);
+    if (!await verificarPacienteDelMedico(req.userId, String(doc.pacienteId))) throw new AppError('Paciente no pertenece a este médico.', 403);
+    if (doc.fase2Reinicio?.pendiente || (fase === 'fase1' ? !doc.fase1?.confirmada : doc.fase2?.estado !== 'confirmada'))
+      throw new AppError('Primero debe confirmarse esta fase del interrogatorio.', 409);
+    const previo = doc.analisisHormonal?.[fase];
+    if (previo && previo.estado !== 'error') {
+      res.json({ success: true, data: { fase, estado: previo.estado } }); return;
+    }
+    const campos = prepararAnalisisHormonal(doc, fase, doc.respuestas || {}, (fase === 'fase1' ? doc.fase1?.version : doc.fase2?.version) || 0);
+    // Un reintento usa las mismas respuestas confirmadas, incluso si la entrevista siguió avanzando.
+    if (doc.fuentesHormonal?.[fase]) campos[`fuentesHormonal.${fase}`] = doc.fuentesHormonal[fase]!;
+    const campo = `analisisHormonal.${fase}`;
+    const actualizado = await Interrogatorio.findOneAndUpdate({ _id: doc._id,
+      ...(previo ? { [`${campo}.revision`]: previo.revision, [`${campo}.estado`]: 'error' } : { [campo]: { $exists: false } }),
+      ...(doc.fase2Generacion === undefined ? { fase2Generacion: { $exists: false } } : { fase2Generacion: doc.fase2Generacion }),
+      'fase2Reinicio.pendiente': { $ne: true },
+      ...(fase === 'fase1' ? { 'fase1.version': doc.fase1!.version, 'fase1.confirmada': true } : { 'fase2.version': doc.fase2!.version, 'fase2.estado': 'confirmada' }),
+    }, { $set: campos }, { new: true }).lean();
+    if (!actualizado) throw new AppError('La entrevista cambió. Actualiza el modal.', 409);
+    await registrarAccion(req, 'actualizar', 'Interrogatorio', String(doc._id), undefined, { analisis: 'hormonal', fase });
+    res.status(202).json({ success: true, data: { fase, estado: 'pendiente' } });
+  } catch (err: any) { handleError(err, res); }
+};
+
 /**
  * GET /medico/anamnesis/paciente/:pacienteId
  * Lista todos los interrogatorios del paciente (más reciente primero).
@@ -68,7 +100,7 @@ export const listarAnamnesisDelPaciente = async (
 
     const interrogatorios = await Interrogatorio.find({ pacienteId })
       .sort({ createdAt: -1 })
-      .select('_id tipo estado progreso analisisIA observacionesIA preguntasSugeridasMedico objetivos notasMedico notasHistorial respuestas historiaClinica alertaMedica revisadoPorMedico revisadoEn recomendacionAutomatica.llamadoAccion perfilRadar.generadoEn createdAt updatedAt')
+      .select('_id tipo estado progreso analisisIA observacionesIA preguntasSugeridasMedico objetivos notasMedico notasHistorial respuestas historiaClinica alertaMedica revisadoPorMedico revisadoEn recomendacionAutomatica.llamadoAccion perfilRadar.generadoEn analisisHormonal.fase1.estado analisisHormonal.fase2.estado createdAt updatedAt')
       .lean();
 
     res.json({

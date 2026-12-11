@@ -25,6 +25,7 @@
     "test:fase1": "node --test scripts/test-fase1.cjs",
     "test:rda": "node --test scripts/test-fase1-rda.cjs scripts/test-rda-inicial.cjs scripts/test-preguntas-rda.cjs",
     "test:fase2": "node --test scripts/test-fase2.cjs scripts/test-reinicio-fase2.cjs",
+    "test:hormonal": "node --test scripts/test-hormonal.cjs scripts/test-hormonal-trace.cjs",
     "migrate:rda-indexes": "ts-node src/scripts/migrarIndicesRDA.ts"
   },
   "keywords": [
@@ -39,6 +40,7 @@
     "@aws-sdk/client-bedrock-runtime": "^3.1051.0",
     "@aws-sdk/client-chime-sdk-media-pipelines": "^3.0.0",
     "@aws-sdk/client-chime-sdk-meetings": "^3.0.0",
+    "@aws-sdk/client-cloudwatch-logs": "^3.1189.0",
     "@aws-sdk/client-lambda": "^3.1097.0",
     "@aws-sdk/client-s3": "^3.0.0",
     "@aws-sdk/client-textract": "^3.1116.0",

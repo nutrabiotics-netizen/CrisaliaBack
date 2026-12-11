@@ -4,6 +4,7 @@ import helmet from "helmet";
 import rateLimit from "express-rate-limit";
 import dotenv from "dotenv";
 import { connectDB } from "./config/database";
+import { iniciarAnalisisHormonalJob } from './services/jobs/analisisHormonalJob';
 
 // En producción se usa el spec pre-generado en build time (compatible con Vercel serverless).
 // En desarrollo se genera dinámicamente desde los JSDoc.
@@ -99,7 +100,7 @@ app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 
 // Conexión a la base de datos
-connectDB();
+void connectDB().then(() => { if (!process.env.VERCEL) iniciarAnalisisHormonalJob(); });
 
 // Importar modelos para asegurar que estén registrados antes de usar populate
 import "./models/User";

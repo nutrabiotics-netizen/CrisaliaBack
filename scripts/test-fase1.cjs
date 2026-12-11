@@ -11,7 +11,9 @@ function load(file, deps = {}) {
   const source = fs.readFileSync(path.join(root, file), 'utf8');
   const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true } }).outputText;
   const module = { exports: {} };
-  vm.runInNewContext(code, { module, exports: module.exports, require: id => { if (Object.hasOwn(deps, id)) return deps[id]; throw Error('Unexpected import: ' + id); },
+  vm.runInNewContext(code, { module, exports: module.exports, require: id => {
+    if (id.endsWith('/hormonalFlow')) return load('src/services/ai/hormonalFlow.ts', { crypto: require('node:crypto') });
+    if (Object.hasOwn(deps, id)) return deps[id]; throw Error('Unexpected import: ' + id); },
     structuredClone, AbortSignal, console: quiet, process: { env: {} } }, { filename: file });
   return module.exports;
 }
@@ -54,7 +56,11 @@ function harness(options = {}) {
         if (doc?.fase1) throw Object.assign(Error('unique'), { code: 11000 });
         doc = { _id: 'a'.repeat(24), ...clone(update.$setOnInsert) };
       }
-      if (update.$set) Object.assign(doc, clone(update.$set));
+      for (const [key, value] of Object.entries(update.$set || {})) {
+        const partes = key.split('.'), ultimo = partes.pop(); let target = doc;
+        for (const parte of partes) target = target[parte] ??= {};
+        target[ultimo] = clone(value);
+      }
       return clone(doc);
     }); },
   };

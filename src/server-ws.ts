@@ -7,6 +7,7 @@
 import http from 'http';
 import dotenv from 'dotenv';
 import { connectDB } from './config/database';
+import { iniciarAnalisisHormonalJob } from './services/jobs/analisisHormonalJob';
 import { WebSocketServer } from 'ws';
 import { registerTranscriptionHandlers } from './ws/transcriptionWs';
 import { registerChatHandlers } from './ws/chatWs';
@@ -31,6 +32,8 @@ const PORT = process.env.PORT || 5001;
 
 async function main() {
   await connectDB();
+  // El API serverless registra los trabajos; este proceso persistente los completa aunque el navegador se cierre.
+  iniciarAnalisisHormonalJob();
 
   const server = http.createServer((req, res) => {
     if (req.url === '/health' || req.url === '/') {

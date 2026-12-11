@@ -6,7 +6,8 @@ import {
   editarNotaMedico,
   eliminarNotaMedico,
   marcarPreconsultaRevisada,
-  quitarRevisionPreconsulta
+  quitarRevisionPreconsulta,
+  reintentarAnalisisHormonal
 } from '../../../controllers/medico/anamnesis/anamnesisController';
 import { authenticate, authorize } from '../../../middleware/auth';
 import { UserRole } from '../../../types';
@@ -20,5 +21,6 @@ router.put('/:interrogatorioId/notas/:notaId', authenticate, authorize(UserRole.
 router.delete('/:interrogatorioId/notas/:notaId', authenticate, authorize(UserRole.MEDICO), eliminarNotaMedico);
 router.put('/:interrogatorioId/marcar-revisada', authenticate, authorize(UserRole.MEDICO), marcarPreconsultaRevisada);
 router.put('/:interrogatorioId/quitar-revision', authenticate, authorize(UserRole.MEDICO), quitarRevisionPreconsulta);
+router.post('/:interrogatorioId/analisis-hormonal/reintentar', authenticate, authorize(UserRole.MEDICO), reintentarAnalisisHormonal);
 
 export default router;

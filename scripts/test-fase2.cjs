@@ -13,6 +13,7 @@ function load(file, deps = {}, env = {}) {
   vm.runInNewContext(code, { module, exports: module.exports, structuredClone, AbortSignal, AbortController, TextDecoder, TextEncoder, Date, setTimeout, clearTimeout,
     console: { log() {}, warn() {}, info() {}, error() {} }, process: { env, cwd: () => root },
     require: id => { if (Object.hasOwn(deps, id)) return deps[id];
+      if (id.endsWith('/hormonalFlow')) return load('src/services/ai/hormonalFlow.ts', { crypto: require('node:crypto') });
       if (file === 'src/controllers/paciente/interrogatorio/interrogatorioController.ts' && id === '../../../services/ai/anamnesisOrchestratorService') return { cargarSecciones: orchestrator.cargarSecciones };
       if (id === '../../../services/paciente/conexionOrigen') return load('src/services/paciente/conexionOrigen.ts');
       throw Error('Unexpected import '+id); } }, { filename: file });
