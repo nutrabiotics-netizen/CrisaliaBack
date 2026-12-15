@@ -74,7 +74,8 @@ for (const ambito of ['personal', 'familiar']) {
       assert(datos.menciones[0].candidatos.every(c => c.codigo.startsWith('G43')));
       return { elecciones: [{ indice: 0, codigo: null, confianza: 'dudosa', pregunta: '¿Recuerdas el diagnóstico que te dieron?' }] };
     });
-    assert.equal(r.registro.enfermedades[0].codigo, null); assert.equal(r.preguntas.length, 1);
+    assert.equal(r.registro.enfermedades[0].codigo, null); assert.equal(r.preguntas.length, 0);
+    assert.equal(r.registro.enfermedades[0].textoOriginal, 'tiroides lenta');
   });
 
   test(`${ambito}: desconocer el nombre de una enfermedad no descarta el relato ambiguo ni causa un error`, async () => {
@@ -99,15 +100,17 @@ test('la tolerancia a incertidumbre no convierte una ausencia o contradicción e
     ({ estado: 'no_sabe', menciones: [{ ...mencion('algo del corazón'), clara: false }] })), /Mención sin respaldo/);
 });
 
-test('sin equivalencia fiable se conserva el relato; la recuperación no se repite ni inventa códigos', async () => {
+test('un relato claro sin equivalencia se conserva sin inventar códigos ni pedir una aclaración', async () => {
   let llamadas = 0;
-  const r = await semantic.interpretarAntecedente({ texto: 'un diagnóstico que no recuerdo', aclaraciones: [], ambito: 'personal' }, async (_prompt, datos) => {
+  const texto = 'Condición sintética sin entrada en el catálogo';
+  const r = await semantic.interpretarAntecedente({ texto, aclaraciones: [], ambito: 'personal' }, async (_prompt, datos) => {
     assert(++llamadas <= 2);
     if (datos.recuperar) return { recuperaciones: [{ indice: 0, busquedas: [], referenciasCIE10: ['Z99.99'] }] };
-    return { estado: 'referidas', menciones: [mencion('un diagnóstico que no recuerdo', ['Z99.99'])] };
+    return { estado: 'referidas', menciones: [mencion(texto, ['Z99.99'])] };
   });
   assert.equal(llamadas, 2); assert.equal(r.registro.enfermedades[0].codigo, null);
-  assert.equal(r.registro.textoOriginal, 'un diagnóstico que no recuerdo'); assert.equal(r.preguntas.length, 1);
+  assert.equal(r.registro.textoOriginal, texto); assert.equal(r.preguntas.length, 0);
+  assert.equal(r.registro.enfermedades[0].estadoCodificacion, 'pendiente');
 });
 
 test('rechaza recuperaciones mal formadas, índices ajenos o duplicados y referencias excesivas', async () => {

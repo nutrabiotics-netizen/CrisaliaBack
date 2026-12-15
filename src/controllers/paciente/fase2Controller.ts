@@ -11,7 +11,7 @@ import { AppError, handleError } from '../../utils/errors';
 import { registrarAccion } from '../../utils/auditoriaHelper';
 import { cargarIndex, cargarSecciones, calcularScores, consultarSiguientePaso } from '../../services/ai/anamnesisOrchestratorService';
 import { interpretarRespuestaFase2, resumirInformeFase2, redactarPreguntasFase2 } from '../../services/ai/fase2Interpreter';
-import { EstadoFase2, catalogoFase2, contextoClinicoFase2, elegirPreguntasAgent, guardarRespuestaFase2,
+import { EstadoFase2, acotarDecisionEntrevista, catalogoFase2, contextoClinicoFase2, elegirPreguntasAgent, guardarRespuestaFase2,
   medicacionFase2, presentarPreguntaFase2, textoRespaldoFase2, respuestaGuardadaFase2, validarDecisionFase2, validarRespuestaFase2, registrarOpcionesRespondidas } from '../../services/ai/fase2Flow';
 import interrogatorioService from '../../services/paciente/interrogatorio/interrogatorioService';
 import { contextoClinicoRDA, preguntasRDACompletas } from '../../services/paciente/preguntasRDAFlow';
@@ -37,6 +37,13 @@ async function redactarRonda(preguntas: EstadoFase2['preguntas'], respuestas: Re
 }
 
 export const responderFase2 = async (req: AuthRequest, res: Response): Promise<void> => {
+  const inicioTurno = Date.now();
+  const tiempos = { intentos: 0, agenteMs: 0, redaccionMs: 0, resumenMs: 0, preguntas: 0 };
+  const medir = async <T>(etapa: 'agenteMs' | 'redaccionMs' | 'resumenMs', ejecutar: () => Promise<T>) => {
+    const inicio = Date.now();
+    try { return await ejecutar(); }
+    finally { tiempos[etapa] += Date.now() - inicio; }
+  };
   let token: string | undefined;
   let id: string | undefined;
   let preparacionToken: string | undefined;
@@ -55,13 +62,16 @@ export const responderFase2 = async (req: AuthRequest, res: Response): Promise<v
     if (!solicitudDeGeneracionActual(doc, req.body.generacion)) throw new AppError('La entrevista fue reiniciada. Recarga para continuar.', 409);
     const respuestasPrevias = doc.respuestas || {};
     const previo = doc.fase2;
+    // Solo la reanudación reconstruye el chat. Conservamos la lectura antigua sin acción ni mensaje.
+    const historialParaCliente = (historial: EstadoFase2['historial'] = []) =>
+      accion === 'reanudar' || (accion === undefined && !mensajeUsuario) ? { historial } : {};
     const requiereRedaccion = previo?.estado === 'preguntando' && previo.preguntas.some(q => !q.textoPaciente && !respuestaGuardadaFase2(q, respuestasPrevias));
     const repetido = previo?.turnos.find(t => t.id === requestId);
-    if (repetido) { await guardarAntecedentesPersonalesRDA(doc); res.json({ success: true, data: { ...repetido.respuesta, ...(accion === 'reanudar' ? { historial: previo!.historial } : {}) } }); return; }
+    if (repetido) { await guardarAntecedentesPersonalesRDA(doc); res.json({ success: true, data: { ...repetido.respuesta, ...historialParaCliente(previo?.historial) } }); return; }
     if (doc.estado === 'completado') {
       if (mensajeUsuario || accion === 'editar' || accion === 'confirmar') throw new AppError('La entrevista ya está confirmada.', 409);
       res.json({ success: true, data: { ...previo?.ultimaRespuesta, interrogatorioId: id, fase2Estado: 'confirmada', fase2Version: previo?.version || 0,
-        progreso: 100, guardado: true, finFase2: true, historial: previo?.historial || [], respuesta: previo?.ultimaRespuesta?.respuesta || 'Tu entrevista ya está completada.' } }); return;
+        progreso: 100, guardado: true, finFase2: true, ...historialParaCliente(previo?.historial), respuesta: previo?.ultimaRespuesta?.respuesta || 'Tu entrevista ya está completada.' } }); return;
     }
     if (doc.tipo === 'primera_vez' && !doc.fase1?.confirmada) throw new AppError('Completa y confirma la primera fase antes de continuar.', 409);
     if (doc.tipo === 'primera_vez' && accion !== 'preparar' && !(accion === 'reanudar' && previo?.estado === 'alerta')
@@ -72,7 +82,7 @@ export const responderFase2 = async (req: AuthRequest, res: Response): Promise<v
       await guardarAntecedentesPersonalesRDA(doc);
       const preguntaActual = previo.preguntas.find(q => q.id === previo.preguntaId);
       res.json({ success: true, data: { ...previo.ultimaRespuesta,
-        ...(preguntaActual && esAntecedentePersonal(preguntaActual.id) ? presentarPreguntaFase2(preguntaActual) : {}), historial: previo.historial } }); return;
+        ...(preguntaActual && esAntecedentePersonal(preguntaActual.id) ? presentarPreguntaFase2(preguntaActual) : {}), ...historialParaCliente(previo.historial) } }); return;
     }
     if (typeof requestId !== 'string' || !requestId || requestId.length > 100) throw new AppError('requestId requerido', 400);
     if (previo && (version !== previo.version || questionId !== previo.preguntaId)) throw new AppError('La entrevista cambió. Recarga para retomar la pregunta guardada.', 409);
@@ -213,12 +223,14 @@ export const responderFase2 = async (req: AuthRequest, res: Response): Promise<v
       if (estado.estado !== 'decidiendo') throw new AppError('La ronda actual aún tiene una pregunta pendiente.', 409);
       const contexto = contextoClinicoFase2(r);
       const scores = calcularScores(r, index.sections);
+      const sessionId = preparacionToken ? `fase2-${id}-prep-${preparacionToken}` : `fase2-${id}-g${generacionFase2(doc)}`;
       let decision;
       let preguntas = [] as EstadoFase2['preguntas'];
       // Un segundo intento corrige una selección técnica inválida; nunca sustituye el criterio clínico del Agent.
       let errorDecision: string | undefined;
       for (let intento = 0; intento < 2; intento++) {
-        const respuestaAgent = await consultarSiguientePaso({ sintomaInicial: r.s03_sintoma_principal || 'Consulta de salud',
+        tiempos.intentos++;
+        const respuestaAgent = await medir('agenteMs', () => consultarSiguientePaso({ sintomaInicial: r.s03_sintoma_principal || 'Consulta de salud',
           seccionesCompletadas: [...new Set(catalogo.filter(q => estado.respondidas.includes(q.id) || q.items?.some(i => estado.respondidas.includes(i.id))).map(q => q.seccionId))],
           scores, medicacionActual: medicacionFase2(r), resumenRespuestas: JSON.stringify(contexto),
           preguntasContestadas: catalogo.flatMap(q => [...(respuestaGuardadaFase2(q, r) ? [q.id] : []), ...(q.items || []).filter(i =>
@@ -226,7 +238,7 @@ export const responderFase2 = async (req: AuthRequest, res: Response): Promise<v
           preguntasDisponibles: catalogo.filter(q => !respuestaGuardadaFase2(q, r)).map(q => ({ id: q.id, seccion: q.seccionId,
             items: q.items?.filter(i => !(typeof r[i.id] === 'number' && Number.isInteger(r[i.id]) && r[i.id] >= 0 && r[i.id] <= 3)).map(i => i.id) })),
           relatoAlerta: r.relatoAlertaFase2, errorDecision, historialReciente: estado.historial.filter(m => m.rol === 'usuario').slice(-12).map(({ rol, texto }) => ({ rol, texto })) }, {
-            sessionId: preparacionToken ? `fase2-${id}-prep-${preparacionToken}` : `fase2-${id}-g${generacionFase2(doc)}`, abortSignal: cancelacion?.signal });
+            sessionId, abortSignal: cancelacion?.signal }));
         cancelacion?.signal.throwIfAborted();
         try { decision = validarDecisionFase2(respuestaAgent); }
         catch (error: any) { errorDecision = error.message; continue; }
@@ -234,6 +246,7 @@ export const responderFase2 = async (req: AuthRequest, res: Response): Promise<v
         try {
           preguntas = elegirPreguntasAgent(decision, catalogo, r);
           if (!preguntas.length) throw Error('La selección solo contiene preguntas ya respondidas');
+          decision = acotarDecisionEntrevista(decision, preguntas);
           errorDecision = undefined; break;
         } catch (error: any) { errorDecision = error.message; }
       }
@@ -241,7 +254,8 @@ export const responderFase2 = async (req: AuthRequest, res: Response): Promise<v
       estado.decision = decision; estado.contextoRDA = JSON.stringify(contextoClinicoRDA(r)); estado.ronda++;
       estado.progreso = Math.min(95, Math.max(estado.progreso, Math.min(95, decision.progreso || 0)));
       if (decision.accion === 'entrevistar') {
-        await redactarRonda(preguntas, r, cancelacion?.signal);
+        tiempos.preguntas = preguntas.length;
+        await medir('redaccionMs', () => redactarRonda(preguntas, r, cancelacion?.signal));
         estado.preguntas = preguntas; estado.preguntaId = preguntas[0].id; estado.estado = 'preguntando';
         payload = presentarPreguntaFase2(preguntas[0]);
       } else if (decision.accion === 'alerta_medica') {
@@ -253,7 +267,8 @@ export const responderFase2 = async (req: AuthRequest, res: Response): Promise<v
         estado.resumenPaciente = [r.s03_sintoma_principal ? `Consultaste por: ${r.s03_sintoma_principal}` : 'Tu entrevista ha quedado registrada.',
           ...decision.disfunciones_probables.slice(0, 5).map(d => `El informe propone valorar con tu médico: ${d.nombre}.`),
           'Estos aspectos requieren valoración médica; no representan diagnósticos confirmados.'];
-        try { estado.resumenPaciente = await resumirInformeFase2(decision, contextoClinicoFase2(r), cancelacion?.signal); }
+        const informe = decision;
+        try { estado.resumenPaciente = await medir('resumenMs', () => resumirInformeFase2(informe, contextoClinicoFase2(r), cancelacion?.signal)); }
         catch { console.warn('[Fase2] resumen legible pendiente; se conserva el informe del Agent'); }
         extras.analisisFisiologicoIA = decision.disfunciones_probables;
         extras.preguntasSugeridasMedico = decision.preguntas_medico;
@@ -294,13 +309,18 @@ export const responderFase2 = async (req: AuthRequest, res: Response): Promise<v
       } catch { console.warn('[Fase2] aviso al médico pendiente'); }
     }
     if (completada) void interrogatorioService.completarInterrogatorio(id, pacienteId).catch(() => console.warn('[Fase2] análisis posterior pendiente'));
-    res.json({ success: true, data: { ...payload, ...(!mensajeUsuario && accion !== 'confirmar' ? { historial: estado.historial } : {}) } });
+    res.json({ success: true, data: { ...payload, ...historialParaCliente(estado.historial) } });
   } catch (error: any) {
     if (cancelacion?.signal.aborted) { handleError(new AppError('La preparación fue sustituida por los nuevos resultados.', 409), res); return; }
     console.warn('[Fase2] turno fallido', { name: error.name, code: error.statusCode || 500 });
     handleError(error, res);
   } finally {
     if (preparacionToken) preparaciones.delete(preparacionToken);
+    if (tiempos.intentos) {
+      // Solo métricas de rondas con IA. No registrar relatos ni identificadores del paciente.
+      console.info('[Fase2] latencia', JSON.stringify({ accion: req.body.accion || 'inicial', ...tiempos,
+        totalMs: Date.now() - inicioTurno, estadoHttp: res.statusCode }));
+    }
     if (token && id) await Interrogatorio.updateOne({ _id: id, 'fase2Operacion.token': token }, { $unset: { fase2Operacion: 1 } }).catch(() => {});
   }
 };

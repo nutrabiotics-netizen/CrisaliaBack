@@ -23,8 +23,10 @@
     "import-materiales-json": "ts-node src/scripts/importMaterialesFromJson.ts",
     "test": "echo \"Error: no test specified\" && exit 1",
     "test:fase1": "node --test scripts/test-fase1.cjs",
+    "test:antecedentes": "node --test scripts/test-antecedentes-cie10.cjs scripts/test-antecedentes-equivalencias.cjs scripts/test-antecedentes-aclaraciones.cjs scripts/test-familia-conversacion.cjs",
     "test:rda": "node --test scripts/test-fase1-rda.cjs scripts/test-rda-inicial.cjs scripts/test-preguntas-rda.cjs",
-    "test:fase2": "node --test scripts/test-fase2.cjs scripts/test-reinicio-fase2.cjs scripts/test-paraclinicos-ocr-http.cjs",
+    "test:fase2": "node --test scripts/test-fase2.cjs scripts/test-fase2-seleccion.cjs scripts/test-reinicio-fase2.cjs scripts/test-fase2-prompt.cjs scripts/test-fase2-historial.cjs scripts/test-paraclinicos-ocr-http.cjs",
+    "benchmark:fase2": "node scripts/benchmark-fase2.cjs",
     "test:hormonal": "node --test scripts/test-hormonal.cjs scripts/test-hormonal-trace.cjs",
     "migrate:rda-indexes": "ts-node src/scripts/migrarIndicesRDA.ts"
   },

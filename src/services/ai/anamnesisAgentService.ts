@@ -51,12 +51,12 @@ console.log('[AnamnesisAgent] init', { agentId: AGENT_ID, agentAlias: AGENT_ALIA
 export interface AgentDecisionEntrevistar {
   accion: 'entrevistar';
   secciones: string[];
-  razon: string;
+  razon?: string;
   progreso: number;
   id_pregunta?: string[];            // IDs exactos de las preguntas a hacer (del JSON de secciones)
   preguntas_especificas?: string[];  // fallback: array de preguntas específicas (texto)
   pregunta_especifica?: string;      // fallback: string con preguntas específicas
-  hallazgos_clave: string[];
+  hallazgos_clave?: string[];
   flags_a_vigilar: string[];
   banderas_rojas: string[];
 }

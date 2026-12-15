@@ -30,11 +30,13 @@ test('un relato ambiguo pregunta; no recordar conserva el texto sin forzar una e
   assert.equal(final.preguntas.length, 0); assert.equal(final.registro.enfermedades[0].estadoCodificacion, 'pendiente');
   assert.equal(final.registro.textoOriginal, 'Sufre del corazón'); assert.equal(final.registro.aclaraciones.length, 1);
 });
-test('una aclaración concreta permite sugerir; la duda de la segunda selección vuelve a preguntar', async () => {
+test('una aclaración concreta permite sugerir y una duda exclusiva del selector queda para revisión', async () => {
   const r = await interpretar('Tengo algo del corazón', [mencion('Me diagnosticaron hipertensión')], undefined, ['Me diagnosticaron hipertensión']);
   assert.equal(r.registro.enfermedades[0].codigo, 'I10X'); assert.equal(r.preguntas.length, 0);
   const dudosa = await interpretar('presión alta', [mencion('presión alta')], [{ indice: 0, codigo: 'I10X', confianza: 'dudosa', pregunta: '¿Te lo diagnosticó un médico?' }]);
-  assert.equal(dudosa.registro.enfermedades[0].codigo, null); assert.match(dudosa.preguntas[0], /médico/);
+  assert.equal(dudosa.registro.enfermedades[0].codigo, null);
+  assert.equal(dudosa.registro.enfermedades[0].estadoCodificacion, 'pendiente');
+  assert.deepEqual(clone(dudosa.preguntas), []);
 });
 
 test('diabetes + «diria que es tipo 1»: valida fragmentos de ambos turnos y conserva la incertidumbre', async () => {
@@ -45,7 +47,7 @@ test('diabetes + «diria que es tipo 1»: valida fragmentos de ambos turnos y co
     assert.deepEqual(clone(datos.fuentes), [{ indice: 0, texto: 'diabetes' }, { indice: 1, texto: 'diria que es tipo 1' }]);
     assert.match(prompt, /no los unas en una cita inventada/);
     return { estado: 'referidas', menciones: [{ evidencias: [{ fuente: 0, texto: 'diabetes' }, { fuente: 1, texto: 'diria que es tipo 1' }],
-      busquedas: ['diabetes mellitus tipo 1'], clara: false, pregunta: '¿Recuerdas si te confirmaron el tipo de diabetes? Puedes decir que no lo sabes.' }] };
+      busquedas: ['diabetes mellitus tipo 1'], clara: false, datoPendiente: 'tipo', pregunta: '¿Es tipo 1 o tipo 2?' }] };
   };
   const r = await s.interpretarAntecedente(input, resolver);
   assert.equal(llamadas, 1, 'no intenta codificar una aclaración incierta');
@@ -53,6 +55,8 @@ test('diabetes + «diria que es tipo 1»: valida fragmentos de ambos turnos y co
   assert.equal(r.registro.enfermedades[0].textoOriginal, 'diabetes\ndiria que es tipo 1');
   assert.equal(r.registro.enfermedades[0].codigo, null); assert.equal(r.registro.enfermedades[0].estadoCodificacion, 'pendiente');
   assert.equal(r.preguntas.length, 1); assert.equal(s.esAntecedenteReferido(r.registro), true);
+  assert.match(r.preguntas[0], /tipo/);
+  assert.doesNotMatch(r.preguntas[0], /tipo (1|2)/);
 });
 
 test('aclaraciones en varias fuentes no permiten citas inventadas ni referencias a otro turno', async () => {

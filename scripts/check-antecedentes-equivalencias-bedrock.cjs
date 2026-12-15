@@ -11,6 +11,9 @@ const { BedrockRuntimeClient, ConverseCommand } = require('@aws-sdk/client-bedro
 const { interpretarAntecedente } = require('../src/services/ai/antecedentesCIE10.ts');
 const client = new BedrockRuntimeClient({ region: (process.env.BEDROCK_TEXT_REGION || process.env.AWS_REGION || 'us-east-1').trim(), maxAttempts: 1 });
 const casos = [
+  { id: 'sobrepeso', texto: 'Solo me dijeron que tenía sobrepeso.', codigos: [null] },
+  { id: 'reiteracion', texto: 'El único antecedente es sobrepeso.', aclaraciones: ['Solo sobrepeso.'], codigos: [null] },
+  { id: 'mixto', texto: 'Me diagnosticaron sobrepeso y presión alta.', codigos: [null, 'I10X'] },
   { id: 'presion', texto: 'Diagnóstico confirmado: presión alta.', codigos: ['I10X'] },
   { id: 'tiroides', texto: 'Diagnóstico confirmado: tiroides lenta.', codigos: ['E039'] },
   { id: 'epoc', texto: 'Diagnóstico confirmado: EPOC.', codigos: ['J449'] },
@@ -51,6 +54,7 @@ async function ejecutar(caso) {
     const codigos = resultado.registro.enfermedades.map(e => e.codigo);
     assert.deepEqual([...codigos].sort(), [...caso.codigos].sort());
     assert.equal(resultado.preguntas.length > 0, !!caso.preguntar);
+    assert.doesNotMatch(resultado.preguntas.join(' '), /candidat|catálogo|código|CIE.?10|obesidad/i);
     assert.equal(resultado.registro.textoOriginal, input.texto);
     assert.deepEqual(resultado.registro.aclaraciones, input.aclaraciones);
     if (caso.forzarRecuperacion) assert.equal(trazas.filter(t => t.etapa === 'recuperacion').length, 1);

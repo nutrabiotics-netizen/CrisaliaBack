@@ -99,6 +99,7 @@ export function datosParaCierre(respuestas: Record<string, any>): Record<string,
 }
 
 const tiene = (obj: Record<string, any>, id: string) => Object.prototype.hasOwnProperty.call(obj, id);
+const OPCIONES_EXCLUYENTES = new Set(['ninguno', 'ninguna', 'no_baja_ninguno']);
 const norm = (v: string) => v.trim().toLocaleLowerCase('es').normalize('NFD').replace(/[\u0300-\u036f]/g, '');
 
 export const SIN_CONTACTO_EMERGENCIA = 'No dispone de contacto de emergencia';
@@ -176,7 +177,8 @@ export function normalizarRespuesta(q: PreguntaFase1, valor: unknown): { valido:
     const opciones = valor.map(v => typeof v === 'string' ? q.options?.find(o => norm(o.value) === norm(v) || norm(o.label) === norm(v)) : undefined);
     if (opciones.some(o => !o)) return { valido: false };
     const values = [...new Set(opciones.map(o => o!.value))];
-    return values.includes('ninguno') && values.length > 1 ? { valido: false } : { valido: true, valor: values };
+    if (values.length > 1 && values.some(v => OPCIONES_EXCLUYENTES.has(v))) return { valido: false };
+    return { valido: true, valor: values };
   }
   if (q.type === 'scale') {
     if (typeof valor !== 'number' || !Number.isFinite(valor)) return { valido: false };

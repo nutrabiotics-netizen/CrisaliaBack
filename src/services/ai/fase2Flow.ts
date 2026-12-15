@@ -1,7 +1,7 @@
 import { normalizarRespuesta, PreguntaFase1, OpcionesRespondidas } from './fase1Flow';
 export { registrarOpcionesRespondidas } from './fase1Flow';
 import { contextoClinicoRDA } from '../paciente/preguntasRDAFlow';
-import type { AgentDecision } from './anamnesisAgentService';
+import type { AgentDecision, AgentDecisionEntrevistar } from './anamnesisAgentService';
 import { esAntecedentePersonal, esAntecedenteReferido } from './antecedentesCIE10';
 
 export interface PreguntaFase2 extends PreguntaFase1 {
@@ -60,29 +60,52 @@ export function catalogoFase2(secciones: Record<string, any>, respuestas: Record
     .flatMap(([id, s]) => (s.questions || []).filter((q: any) => ['text', 'single', 'checkbox', 'table', 'scale', 'symptom_table'].includes(q.type))
       .map((q: any) => ({ ...q, seccionId: id })));
 }
-export function elegirPreguntasAgent(decision: any, catalogo: PreguntaFase2[], r: Record<string, any>): PreguntaFase2[] {
-  if (!Array.isArray(decision.secciones) || !decision.secciones.length || decision.secciones.length > 36 ||
-    decision.secciones.some((id: unknown) => typeof id !== 'string' || !catalogo.some(q => q.seccionId === id))) throw Error('Secciones no válidas en la decisión del Agent');
-  const ids: unknown = decision.id_pregunta;
-  if (ids !== undefined && (!Array.isArray(ids) || ids.length > 1000 || ids.some(id => typeof id !== 'string'))) throw Error('Preguntas no válidas en la decisión del Agent');
-  const elegidas: string[] = Array.isArray(ids) ? ids : [];
-  const candidatas = [...new Set<string>(decision.secciones)].flatMap(id => catalogo.filter(q => q.seccionId === id));
-  if (elegidas.some(id => !candidatas.some(q => q.id === id || q.items?.some(i => i.id === id)))) throw Error('El Agent eligió un ID fuera del catálogo aplicable');
-  const ordenadas = elegidas.length ? [...candidatas].sort((a, b) => {
-    const posicion = (q: PreguntaFase2) => Math.min(...[q.id, ...(q.items || []).map(i => i.id)].map(id => elegidas.indexOf(id)).filter(i => i >= 0), Infinity);
-    return posicion(a) - posicion(b);
-  }) : candidatas;
-  return ordenadas.flatMap(q => {
-    if (elegidas.length && !elegidas.includes(q.id) && !q.items?.some(i => elegidas.includes(i.id))) return [];
+export function elegirPreguntasAgent(decision: Pick<AgentDecisionEntrevistar, 'secciones' | 'id_pregunta'>, catalogo: PreguntaFase2[], r: Record<string, any>): PreguntaFase2[] {
+  const { secciones, id_pregunta: ids } = decision;
+  if (!Array.isArray(secciones) || !secciones.length || secciones.length > 36) throw Error('Secciones no válidas en la decisión del Agent');
+  if (ids !== undefined && (!Array.isArray(ids) || ids.length > 1000)) throw Error('Preguntas no válidas en la decisión del Agent');
+  const candidatas = [...new Set(secciones)].flatMap(id => catalogo.filter(q => q.seccionId === id));
+  if (!candidatas.length) throw Error('Secciones no válidas en la decisión del Agent');
+
+  // Solo la omisión de id_pregunta permite tomar una sección completa.
+  const elegidas = ids === undefined ? undefined : new Set(ids);
+  const seleccion = elegidas ? candidatas.filter(q => elegidas.has(q.id) || q.items?.some(i => elegidas.has(i.id))) : candidatas;
+  if (!seleccion.length) throw Error('Ningún ID seleccionado pertenece al catálogo de las secciones aplicables');
+  const pendientes = seleccion.flatMap(q => {
     let pregunta = q;
     if (q.items) {
-      const items = q.items.filter(i => (!elegidas.length || elegidas.includes(q.id) || elegidas.includes(i.id)) &&
+      const items = q.items.filter(i => (!elegidas || elegidas.has(q.id) || elegidas.has(i.id)) &&
         !(typeof r[i.id] === 'number' && Number.isInteger(r[i.id]) && r[i.id] >= 0 && r[i.id] <= 3));
       if (!items.length) return [];
       pregunta = { ...q, items };
     }
     return respuestaGuardadaFase2(pregunta, r) ? [] : [pregunta];
   });
+  if (!elegidas) return pendientes;
+
+  // Orden del primer ID pendiente de cada pregunta, incluso si se eligieron varias filas de una tabla.
+  const porId = new Map<string, PreguntaFase2>();
+  for (const q of pendientes) {
+    porId.set(q.id, q);
+    q.items?.forEach(item => porId.set(item.id, q));
+  }
+  const ordenadas = new Set<PreguntaFase2>();
+  for (const id of elegidas) {
+    const pregunta = porId.get(id);
+    if (pregunta) ordenadas.add(pregunta);
+  }
+  return [...ordenadas];
+}
+
+/** El historial y las reanudaciones deben reflejar únicamente la selección ejecutada. */
+export function acotarDecisionEntrevista(decision: AgentDecisionEntrevistar, preguntas: PreguntaFase2[]): AgentDecisionEntrevistar {
+  const secciones = new Set(preguntas.map(q => q.seccionId));
+  const ids = new Set(preguntas.flatMap(q => [q.id, ...(q.items || []).map(item => item.id)]));
+  return {
+    ...decision,
+    secciones: [...new Set(decision.secciones.filter(id => secciones.has(id)))],
+    ...(decision.id_pregunta && { id_pregunta: [...new Set(decision.id_pregunta.filter(id => ids.has(id)))] }),
+  };
 }
 export function textoRespaldoFase2(q: PreguntaFase2) {
   if (esAntecedentePersonal(q.id)) {

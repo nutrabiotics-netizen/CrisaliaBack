@@ -7,9 +7,9 @@ const vm = require('node:vm');
 const ts = require('typescript');
 const root = path.resolve(__dirname, '..');
 const clone = x => x === undefined ? undefined : structuredClone(x);
-function load(file, deps = {}, env = {}) {
+function load(file, deps = {}, env = {}, source = fs.readFileSync(path.join(root, file), 'utf8')) {
   const module = { exports: {} };
-  const code = ts.transpileModule(fs.readFileSync(path.join(root, file), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true } }).outputText;
+  const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true } }).outputText;
   vm.runInNewContext(code, { module, exports: module.exports, structuredClone, AbortSignal, AbortController, TextDecoder, TextEncoder, Date, setTimeout, clearTimeout,
     console: { log() {}, warn() {}, info() {}, error() {} }, process: { env, cwd: () => root },
     require: id => { if (Object.hasOwn(deps, id)) return deps[id];
