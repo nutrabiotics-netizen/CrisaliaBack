@@ -96,8 +96,6 @@ const limiterAuth = rateLimit({
   },
 });
 app.use("/api/auth/", limiterAuth);
-app.use(express.json());
-app.use(express.urlencoded({ extended: true }));
 
 // Conexión a la base de datos
 void connectDB().then(() => { if (!process.env.VERCEL) iniciarAnalisisHormonalJob(); });
@@ -136,6 +134,7 @@ import "./models/EvaluacionAlimento";
 import authRoutes from "./routes/auth/authRoutes";
 import medicoRoutes from "./routes/medico";
 import pacienteRoutes from "./routes/paciente";
+import paraclinicosOcrRoutes from "./routes/paciente/interrogatorio/paraclinicosOcr";
 import adminRoutes from "./routes/admin";
 import administrativoRoutes from "./routes/administrativo";
 import externalRoutes from "./routes/external";
@@ -175,6 +174,11 @@ import {
 } from "./controllers/paciente/hcPublicaController";
 import { authenticate, authorize } from "./middleware/auth";
 import { UserRole } from "./types";
+
+// Los resultados de varios exámenes se reciben juntos. Solo este POST admite un JSON mayor.
+app.use("/api/paciente/interrogatorio", paraclinicosOcrRoutes);
+app.use(express.json());
+app.use(express.urlencoded({ extended: true }));
 
 // Rutas de autenticación
 app.use("/api/auth", authRoutes);

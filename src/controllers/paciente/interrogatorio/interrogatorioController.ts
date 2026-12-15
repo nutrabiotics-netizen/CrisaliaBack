@@ -410,7 +410,7 @@ export const agregarParaclinicosOcr = async (req: AuthRequest, res: Response): P
   try {
     const pacienteId = req.userId!;
     const { interrogatorioId } = req.params;
-    const { paraclinicos, reemplazarPreparacion } = req.body as {
+    const { paraclinicos, reemplazarPreparacion } = (req.body ?? {}) as {
       reemplazarPreparacion?: boolean;
       paraclinicos: Array<{ nombre: string; ocrValores: Array<{ nombre: string; valor: string; unidad?: string; referencia?: string }> }>;
     };
@@ -418,7 +418,7 @@ export const agregarParaclinicosOcr = async (req: AuthRequest, res: Response): P
     if (!Array.isArray(paraclinicos) || paraclinicos.length === 0 || paraclinicos.length > 30 || paraclinicos.some(p =>
       !p || typeof p.nombre !== 'string' || !p.nombre.trim() || p.nombre.length > 255 || !Array.isArray(p.ocrValores) || p.ocrValores.length > 1000 ||
       p.ocrValores.some(v => !v || typeof v.nombre !== 'string' || v.nombre.length > 255 || !['string', 'number'].includes(typeof v.valor)))) {
-      res.status(400).json({ success: false, message: 'paraclinicos requerido' });
+      res.status(400).json({ success: false, message: 'No pudimos leer los resultados de uno o más exámenes. Revisa los archivos seleccionados.' });
       return;
     }
 
