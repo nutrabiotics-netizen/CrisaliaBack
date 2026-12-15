@@ -403,7 +403,7 @@ export const responderFase1 = async (req: AuthRequest, res: Response): Promise<v
       ...(existente ? { 'fase1.version': existente.version } : { fase1: { $exists: false } }) },
       { $set: { fase1: estado, respuestas: r, estado: 'en_proceso', progreso: payload.finConversacion ? Math.max(doc!.progreso || 0, 10) : doc!.progreso || 0,
         actualizadoPor: pacienteId, actualizadoPorRol: 'Paciente',
-        ...(estado.confirmada && !existente?.confirmada ? prepararAnalisisHormonal(doc, 'fase1', r, estado.version) : {}) } }, { new: true }).lean();
+        ...(estado.confirmada && !existente?.confirmada ? prepararAnalisisHormonal(doc!, 'fase1', r, estado.version) : {}) } }, { new: true }).lean();
     if (!guardado) {
       // Dos solicitudes simultáneas con el mismo ID: devolver el resultado que ganó el CAS.
       const actual = await Interrogatorio.findOne({ _id: doc!._id, pacienteId }).lean();

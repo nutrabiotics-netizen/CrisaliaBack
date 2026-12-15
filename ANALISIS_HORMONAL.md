@@ -2,6 +2,12 @@
 
 Al confirmar las fases 1 y 2 se guarda, en la misma actualización del interrogatorio, un trabajo hormonal pendiente y una copia de sus respuestas. El agente `QITS4V0G2P`, alias `4N8YPYYUPP`, produce una preconsulta y un pronóstico estructurados en una sola invocación por fase. Se conservan la evaluación inicial y la actualizada. Los resultados generales no se reemplazan.
 
+## Datos que recibe el agente
+
+El agente hormonal interpreta la evidencia del paciente con su propia base de conocimiento. Cada intento comienza una sesión nueva. La fase 1 incluye las respuestas clínicas iniciales, el motivo de consulta y las zonas de dolor. La fase 2 incluye las respuestas clínicas de ambas fases, los resultados de exámenes, las aclaraciones, los relatos de alerta del paciente y las respuestas sobre discapacidad y exposición a factores de riesgo. La conexión de origen determina si se pueden recomendar productos.
+
+Se filtran los datos al guardar la copia de cada fase y de nuevo antes de invocar al agente, incluso para trabajos pendientes y reintentos de entrevistas anteriores. Quedan fuera el cierre de fase 1, las causas propuestas, el historial del chat, la sección 37 y la síntesis general. Los datos de origen y los informes ya completados se conservan.
+
 ## Procesamiento
 
 `src/services/jobs/analisisHormonalJob.ts` arranca después de conectar MongoDB en el servidor API persistente y en `server-ws.ts` (el proceso configurado en Railway). Consulta trabajos cada cinco segundos y procesa hasta dos a la vez por proceso, uno de cada fase. Usa reservas atómicas de seis minutos, un plazo de cinco minutos por invocación y hasta tres intentos con espera. Los trabajos pendientes y las reservas vencidas sobreviven a un reinicio; los resultados tardíos se descartan mediante revisión, token y generación. Reiniciar fase 2 elimina únicamente su trabajo hormonal y su copia de respuestas.

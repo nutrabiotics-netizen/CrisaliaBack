@@ -19,7 +19,7 @@ import Paciente from '../../../models/Paciente';
 import CompartirHistorial from '../../../models/CompartirHistorial';
 import { AppError, handleError } from '../../../utils/errors';
 import { registrarAccion } from '../../../utils/auditoriaHelper';
-import { prepararAnalisisHormonal, type FaseHormonal } from '../../../services/ai/hormonalFlow';
+import { filtrarEntradaHormonal, prepararAnalisisHormonal, type FaseHormonal } from '../../../services/ai/hormonalFlow';
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -61,8 +61,9 @@ export const reintentarAnalisisHormonal = async (req: AuthRequest, res: Response
       res.json({ success: true, data: { fase, estado: previo.estado } }); return;
     }
     const campos = prepararAnalisisHormonal(doc, fase, doc.respuestas || {}, (fase === 'fase1' ? doc.fase1?.version : doc.fase2?.version) || 0);
-    // Un reintento usa las mismas respuestas confirmadas, incluso si la entrevista siguió avanzando.
-    if (doc.fuentesHormonal?.[fase]) campos[`fuentesHormonal.${fase}`] = doc.fuentesHormonal[fase]!;
+    // Conservar las respuestas de la confirmación original y quitar conclusiones de copias anteriores.
+    const fuente = doc.fuentesHormonal?.[fase];
+    if (fuente) campos[`fuentesHormonal.${fase}`] = filtrarEntradaHormonal(fuente);
     const campo = `analisisHormonal.${fase}`;
     const actualizado = await Interrogatorio.findOneAndUpdate({ _id: doc._id,
       ...(previo ? { [`${campo}.revision`]: previo.revision, [`${campo}.estado`]: 'error' } : { [campo]: { $exists: false } }),

@@ -33,6 +33,23 @@ function memory(initial) {
   return {get doc(){return doc;},writes, model:{findById:()=>query(()=>clone(doc)),
     findOneAndUpdate:(q,u)=>query(()=>update(q,u)),updateOne:async(q,u)=>update(q,u),updateMany:async(q,u)=>update(q,u)}};
 }
+const respuestasIniciales = {
+  s01_medicamentos_actuales: { textoOriginal: 'MEDICAMENTO_COMPLETO', aclaraciones: ['Solo por la mañana'] },
+  s03_sintoma_principal: 'MOTIVO_DECLARADO', s03_sintomas_tabla: [{ sintoma: 'Relato original', intensidad: 0 }],
+  zonasDolor: ['ZONA_DECLARADA'],
+};
+const respuestasCompletas = {
+  ...respuestasIniciales, s11_nivel_estres: 0, s11_estres_social: 0, s05_dx_metabolicas: ['Ninguna'],
+  examenes_paraclinicos: [{ valores: [{ nombre: 'EXAMEN_OCR', valor: 7, unidad: 'u' }] }],
+  aclaraciones_fase2: [{ texto: 'ACLARACION_COMPLETA' }], relatoAlertaFase2: 'Relato del paciente',
+  rda_discapacidad: { etiqueta: 'DATO_RDA' },
+};
+const derivadosGenerales = {
+  cierreFase1: { resumen: ['GENERAL_RESUMEN'], enfoque: 'GENERAL_ENFOQUE', sintesis: 'GENERAL_CIERRE' },
+  causas: [{ titulo: 'GENERAL_CAUSA' }], historialChat: [{ rol: 'ia', texto: 'GENERAL_CHAT' }],
+  s37_disfunciones_probables: [{ nombre: 'GENERAL_DISFUNCION' }], s37_nota_medico: 'GENERAL_RECOMENDACION',
+  analisisIA: 'GENERAL_ANALISIS', recomendacionAutomatica: { recomendacionesOTC: ['GENERAL_PRODUCTO'] },
+};
 function queued(fase='fase2') {
   const doc={_id:'a'.repeat(24),pacienteId:'b'.repeat(24),fase1:{confirmada:true,version:8},fase2:{estado:'confirmada',version:10,decision:informe},
     fase2Generacion:0,estado:'completado',respuestas:{s01_medicamentos_actuales:{textoOriginal:'Producto sintético'},s11_nivel_estres:3,examenes_paraclinicos:[{valor:7,unidad:'u'}]},
@@ -68,7 +85,31 @@ test('nombres de productos omiten referencias internas sin alterar dosis, condic
   assert.throws(()=>flow.validarResultadoHormonal(JSON.stringify(vacio)));
 });
 
-test('llamada usa agente y alias hormonales, preserva estructuras, OCR y aclaraciones; valida ambas salidas',async()=>{
+test('ambas fases guardan solo la evidencia de su etapa y dejan intactos el cierre, la síntesis y los datos generales',()=>{
+  const doc = clone({ fase2: { decision: informe }, conexionOrigen: 2, fase2Generacion: 3,
+    respuestas: { ...respuestasCompletas, ...derivadosGenerales }, analisisIA: 'GENERAL_RESUMEN', perfilRadar: { textoAnalisis: 'GENERAL_RADAR' } });
+  const original = clone(doc);
+  for (const [fase, esperadas] of [['fase1', respuestasIniciales], ['fase2', respuestasCompletas]]) {
+    const fuente = flow.prepararAnalisisHormonal(doc, fase, doc.respuestas, 10)[`fuentesHormonal.${fase}`];
+    assert.deepEqual(clone(fuente.respuestas), esperadas);
+    assert.equal(Object.hasOwn(fuente, 'sintesisGeneral'), false);
+    assert.equal(fuente.conexionOrigen, 2);
+    assert.deepEqual(doc, original);
+  }
+});
+
+test('las entrevistas antiguas conservan motivo y edad sin los campos de identificación y contacto',()=>{
+  const iniciales = { sintoma_principal: 'Motivo original', intensidad: 0, s01_edad: '32', s01_sexo: 'femenino' };
+  const adicionales = { rda_factores_riesgo: ['01'], rda_factor_detalle_01: 'Detalle declarado' };
+  const respuestas = { ...iniciales, ...adicionales, s01_nombre: 'Nombre', s01_nacimiento: '1994-01-01',
+    s01_celular: 'Teléfono', s01_email: 'Correo', s01_direccion: 'Dirección', s01_contacto_emergencia: 'Contacto' };
+  for (const fase of ['fase1', 'fase2']) {
+    const fuente = flow.prepararAnalisisHormonal({}, fase, respuestas, 1)[`fuentesHormonal.${fase}`];
+    assert.deepEqual(clone(fuente.respuestas), fase === 'fase1' ? iniciales : { ...iniciales, ...adicionales });
+  }
+});
+
+test('Bedrock recibe respuestas y la política de productos en ambas fases incluso al procesar copias antiguas con análisis general',async()=>{
   const calls=[];
   const service=load('src/services/ai/hormonalAgentService.ts',{
     crypto,'./hormonalFlow':flow,'../paciente/conexionOrigen':load('src/services/paciente/conexionOrigen.ts'),
@@ -77,13 +118,24 @@ test('llamada usa agente y alias hormonales, preserva estructuras, OCR y aclarac
       destroy(){} async send(c){calls.push(c.input);return{completion:(async function*(){yield{chunk:{bytes:Buffer.from(JSON.stringify(resultado))}};})()};}
     }},
   });
-  const entrada={fase:'fase2',version:10,generacion:0,respuestas:{s01_medicamentos_actuales:{textoOriginal:'MEDICAMENTO_COMPLETO'},
-    examenes_paraclinicos:[{nombre:'EXAMEN_OCR',valor:7,unidad:'u'}],aclaraciones_fase2:[{texto:'ACLARACION_COMPLETA'}],rda_discapacidad:{etiqueta:'DATO_RDA'}}};
-  const r=await service.generarAnalisisHormonal(entrada,'prueba');assert.equal(r.pronostico.ejes[0].puntaje,7.5);
-  assert.equal(calls[0].agentId,'QITS4V0G2P');assert.equal(calls[0].agentAliasId,'4N8YPYYUPP');
-  assert.equal(calls[0].enableTrace,true);
-  for(const marker of ['MEDICAMENTO_COMPLETO','EXAMEN_OCR','ACLARACION_COMPLETA','DATO_RDA'])assert(calls[0].inputText.includes(marker));
-  assert(!calls[0].inputText.includes('[object Object]'));assert(calls[0].inputText.includes('PERMITIR_RECOMENDACIONES_PRODUCTOS: false'));
+  for (const fase of ['fase1', 'fase2']) {
+    const completa = fase === 'fase2';
+    const antigua = clone({ fase, version: 10, generacion: 0, conexionOrigen: completa ? 2 : 1,
+      respuestas: { ...respuestasCompletas, ...derivadosGenerales }, sintesisGeneral: { nota_medico: 'GENERAL_NOTA' } });
+    const r = await service.generarAnalisisHormonal(antigua, 'prueba');
+    assert.equal(r.pronostico.ejes[0].puntaje, 7.5);
+    const llamada = calls.at(-1);
+    assert.equal(llamada.agentId, 'QITS4V0G2P'); assert.equal(llamada.agentAliasId, '4N8YPYYUPP');
+    assert.equal(llamada.enableTrace, true);
+    const prompt = llamada.inputText;
+    assert.doesNotMatch(prompt, /GENERAL_|sintesisGeneral|cierreFase1|\[object Object\]/);
+    const payload = JSON.parse(prompt.split('DATOS DE LA ENTREVISTA (JSON):').at(-1));
+    assert.deepEqual(payload.respuestas, completa ? respuestasCompletas : respuestasIniciales);
+    assert.equal(payload.fase, fase);
+    assert(prompt.includes(`PERMITIR_RECOMENDACIONES_PRODUCTOS: ${completa}`));
+  }
+  assert.equal(calls.length, 2);
+  assert.notEqual(calls[0].sessionId, calls[1].sessionId);
 });
 
 test('fase 1 encola ambos resultados atómicamente al confirmar aunque falle RDA; reintento no duplica',async()=>{
@@ -91,16 +143,25 @@ test('fase 1 encola ambos resultados atómicamente al confirmar aunque falle RDA
   await complete(h);assert.equal(h.doc.analisisHormonal,undefined);fallar=true;
   const first=await h.send('Sí',{accion:'confirmar'});assert.equal(first.statusCode,503);
   assert.equal(h.doc.analisisHormonal.fase1.estado,'pendiente');const revision=h.doc.analisisHormonal.fase1.revision;
-  assert.equal(h.doc.fuentesHormonal.fase1.fase,'fase1');fallar=false;
+  const fuente = h.doc.fuentesHormonal.fase1;
+  assert.equal(fuente.fase,'fase1');
+  assert(h.doc.respuestas.cierreFase1.sintesis);assert(h.doc.respuestas.causas.length);
+  assert.equal(fuente.respuestas.s03_sintoma_principal,h.doc.respuestas.s03_sintoma_principal);
+  assert.equal(fuente.respuestas.cierreFase1,undefined);assert.equal(fuente.respuestas.causas,undefined);fallar=false;
   assert.equal((await h.send('Sí',first.request)).statusCode,200);assert.equal(h.doc.analisisHormonal.fase1.revision,revision);
 });
 
-test('fase 2 encola con síntesis antes de RDA y un reintento confirma sin duplicar; reinicio elimina solo fase 2',async()=>{
+test('fase 2 conserva la síntesis en General, encola sin ella antes de RDA y no duplica al reintentar',async()=>{
   let fallar=false;const doc=fase2Harness().doc;doc.analisisHormonal={fase1:{estado:'completado',revision:'inicial',resultado}};doc.fuentesHormonal={fase1:{fase:'fase1'}};
+  Object.assign(doc.respuestas, derivadosGenerales);
   const h=fase2Harness({doc,decisions:[informe],guardarAntecedentesPersonalesRDA:async()=>{if(fallar)throw Error('RDA');}});
   await h.send();fallar=true;const r=await h.send({accion:'confirmar',mensajeUsuario:'Sí'});assert.equal(r.statusCode,500);
   const revision=h.doc.analisisHormonal.fase2.revision;assert.equal(h.doc.analisisHormonal.fase2.estado,'pendiente');
-  assert.deepEqual(h.doc.fuentesHormonal.fase2.sintesisGeneral,informe);fallar=false;
+  assert.deepEqual(h.doc.fase2.decision,informe);
+  assert.deepEqual(h.doc.respuestas.cierreFase1,derivadosGenerales.cierreFase1);
+  const fuente = h.doc.fuentesHormonal.fase2;
+  assert.equal(Object.hasOwn(fuente,'sintesisGeneral'),false);
+  assert.equal(fuente.respuestas.cierreFase1,undefined);assert.equal(fuente.respuestas.causas,undefined);fallar=false;
   const retry=await h.send(r.request);assert.equal(retry.statusCode,200);assert.equal(h.doc.analisisHormonal.fase2.revision,revision);
   await h.reset();assert.equal(h.doc.analisisHormonal.fase2,undefined);assert.equal(h.doc.fuentesHormonal.fase2,undefined);assert.equal(h.doc.analisisHormonal.fase1.revision,'inicial');
 });
@@ -140,6 +201,25 @@ function retryController(db,permitido){
   });
 }
 const response=()=>({statusCode:200,status(v){this.statusCode=v;return this;},json(v){this.body=v;}});
+test('el reintento médico filtra la copia heredada y conserva las respuestas originales de cada fase',async()=>{
+  for (const fase of ['fase1','fase2']) {
+    const db = memory(queued(fase));
+    const fuente = db.doc.fuentesHormonal[fase];
+    const original = clone(fuente);
+    fuente.sintesisGeneral = clone(informe);
+    Object.assign(fuente.respuestas, clone(derivadosGenerales));
+    db.doc.analisisHormonal[fase].estado = 'error';
+    db.doc.respuestas = { s03_sintoma_principal: 'Dato posterior' };
+    const req = { userId: 'medico', params: { interrogatorioId: db.doc._id }, body: { fase } };
+    const res = response();
+    await retryController(db,true).reintentarAnalisisHormonal(req,res);
+    assert.equal(res.statusCode,202);
+    assert.deepEqual(db.doc.fuentesHormonal[fase],original);
+    assert.deepEqual(db.doc.fase2.decision,informe);
+    assert.equal(db.doc.respuestas.s03_sintoma_principal,'Dato posterior');
+  }
+});
+
 test('reintentar exige vínculo médico y fase confirmada; no duplica trabajo pendiente y conserva snapshot',async()=>{
   const db=memory(queued());const req={userId:'medico',params:{interrogatorioId:db.doc._id},body:{fase:'fase2'}};
   const denied=response();await retryController(db,false).reintentarAnalisisHormonal(req,denied);assert.equal(denied.statusCode,403);assert.equal(db.writes.length,0);

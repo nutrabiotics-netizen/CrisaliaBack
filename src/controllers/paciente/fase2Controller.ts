@@ -288,7 +288,7 @@ export const responderFase2 = async (req: AuthRequest, res: Response): Promise<v
     cancelacion?.signal.throwIfAborted();
     estado.turnos = [...estado.turnos, { id: requestId, respuesta: payload }].slice(-50);
     if (estado.decision?.accion !== 'generar_s37') eliminar.preguntasSugeridasMedico = 1;
-    if (completada) Object.assign(extras, prepararAnalisisHormonal({ ...doc, fase2: estado }, 'fase2', r, estado.version));
+    if (completada) Object.assign(extras, prepararAnalisisHormonal(doc, 'fase2', r, estado.version));
     for (const campo of Object.keys(extras)) delete eliminar[campo];
     const campos = Object.fromEntries(Object.entries(cambios).map(([k, v]) => [`respuestas.${k}`, v]));
     const guardado = await Interrogatorio.findOneAndUpdate({ _id: id, pacienteId, 'fase2Operacion.token': token, ...filtroVersion },

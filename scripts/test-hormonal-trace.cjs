@@ -9,7 +9,7 @@ const privateText = 'CONTENIDO_CLINICO_Y_RAZONAMIENTO_NO_REGISTRAR';
 const resultado = { preconsulta: { resumen: privateText, hallazgos: [], preguntasMedico: [], estudiosSugeridos: [], alertas: [] },
   pronostico: { resumen: privateText, ejes: [{ nombre: 'Eje sintético', puntaje: null, clasificacion: 'Información insuficiente',
     factores: [], acciones: [], evolucionEsperada: 'No estimable' }], limitaciones: [] } };
-const entrada = { fase: 'fase2', version: 1, generacion: 0, conexionOrigen: 2, respuestas: { relato: privateText } };
+const entrada = { fase: 'fase2', version: 1, generacion: 0, conexionOrigen: 2, respuestas: { s03_sintoma_principal: privateText } };
 function load(file, deps, logger, env) {
   const mod = { exports: {} };
   const code = ts.transpileModule(fs.readFileSync(path.join(__dirname, '..', file), 'utf8'), {
@@ -75,6 +75,7 @@ test('registra llamadas, herramientas y métricas sin contenido clínico ni razo
   ] });
   assert.deepEqual(await h.service.generarAnalisisHormonal(entrada, 'interrogatorio-prueba'), resultado);
   assert.equal(h.calls[0].enableTrace, true);
+  assert(h.calls[0].inputText.includes(privateText));
   const eventos = h.eventos();
   assert.equal(eventos[0].evento, 'inicio'); assert.equal(eventos.at(-1).evento, 'completado');
   assert.equal(eventos.at(-1).traceEvents, 8);

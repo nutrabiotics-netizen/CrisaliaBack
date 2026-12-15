@@ -22,19 +22,46 @@ export interface TrabajoHormonal {
 }
 export interface EntradaHormonal {
   fase: FaseHormonal; generacion: number; version: number;
-  conexionOrigen?: number; respuestas: Record<string, unknown>; sintesisGeneral?: unknown;
+  conexionOrigen?: number; respuestas: Record<string, unknown>;
+}
+
+const datosPersonales = new Set([
+  's01_nombre', 's01_apellido', 's01_documento', 's01_identificacion', 's01_nacimiento',
+  's01_email', 's01_telefono', 's01_celular', 's01_direccion', 's01_contacto_emergencia', 's01_como_nos_conociste',
+]);
+// En entrevistas anteriores el motivo de consulta se guardaba sin el prefijo s03_.
+const motivoAnterior = new Set([
+  'sintoma_principal', 'zona_dolor', 'intensidad', 'frecuencia_semanal', 'hora_agravamiento',
+  'tiempo_evolucion', 'factores_agravantes', 'factores_aliviantes', 'limitacion_vida_diaria',
+  'epoca_bienestar', 'habitos_bienestar', 'eventos_coincidentes', 'objetivo_principal',
+  'objetivos_secundarios', 'disposicion_cambios', 'examenes_disponibles',
+]);
+const datosAdicionalesFase2 = new Set([
+  'examenes_paraclinicos', 'aclaraciones_fase2', 'relatoAlertaFase2', 'rda_discapacidad', 'rda_factores_riesgo',
+]);
+
+/** Las secciones 01–36 contienen respuestas. La 37, el cierre, las causas y el chat incluyen análisis ajenos. */
+function esRespuestaHormonal(id: string, fase: FaseHormonal): boolean {
+  if (datosPersonales.has(id)) return false;
+  if (id === 'zonasDolor' || motivoAnterior.has(id) || /^s(?:01|03)_/.test(id)) return true;
+  return fase === 'fase2' && (/^s(?:0[1-9]|[12]\d|3[0-6])_/.test(id)
+    || datosAdicionalesFase2.has(id) || /^rda_factor_detalle_\d+$/.test(id));
+}
+
+/** Proyección explícita también para copias antiguas que guardaban la síntesis general junto a las respuestas. */
+export function filtrarEntradaHormonal({ fase, generacion, version, conexionOrigen, respuestas }: EntradaHormonal): EntradaHormonal {
+  return {
+    fase, generacion, version, conexionOrigen,
+    respuestas: Object.fromEntries(Object.entries(respuestas).filter(([id]) => esRespuestaHormonal(id, fase))),
+  };
 }
 
 /** Se persiste junto a la confirmación: no depende del navegador ni del guardado RDA posterior. */
-export function prepararAnalisisHormonal(doc: any, fase: FaseHormonal, respuestas: Record<string, unknown>, version: number) {
-  const excluidos = new Set(['historialChat', 'mensajeFinal', 'estado_confirmado', 's01_contacto_emergencia',
-    's01_nombre', 's01_apellido', 's01_documento', 's01_email', 's01_telefono']);
-  const entrada: EntradaHormonal = {
-    fase, generacion: doc.fase2Generacion || 0, version, conexionOrigen: doc.conexionOrigen,
-    respuestas: Object.fromEntries(Object.entries(respuestas).filter(([k]) => !excluidos.has(k)
-      && (fase === 'fase2' || /^s(?:01|03)_/.test(k) || k === 'cierreFase1' || k === 'zonasDolor'))),
-    ...(fase === 'fase2' ? { sintesisGeneral: doc.fase2?.decision } : {}),
-  };
+export function prepararAnalisisHormonal(doc: { fase2Generacion?: number; conexionOrigen?: number },
+  fase: FaseHormonal, respuestas: Record<string, unknown>, version: number) {
+  const entrada = filtrarEntradaHormonal({
+    fase, generacion: doc.fase2Generacion ?? 0, version, conexionOrigen: doc.conexionOrigen, respuestas,
+  });
   const trabajo: TrabajoHormonal = { revision: randomUUID(), estado: 'pendiente', solicitadoEn: new Date(), intentos: 0 };
   return { [`analisisHormonal.${fase}`]: trabajo, [`fuentesHormonal.${fase}`]: entrada };
 }
