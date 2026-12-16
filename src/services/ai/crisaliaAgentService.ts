@@ -619,7 +619,7 @@ Devuelve EXCLUSIVAMENTE un JSON válido sin markdown:
     {"nombre":"...","concentracion":"...","unidadMedida":"...","dosis":"...","frecuencia":"...","indicacion":"...","beneficio":"...","componentes":"..."}
   ],
   "habitos": [
-    {"categoria":"alimentacion|ejercicio|sueño|estres|otro","recomendacion":"...","razon":"..."}
+    {"categoria":"alimentacion|hidratacion|ejercicio|sueño|respiracion|otro","recomendacion":"...","razon":"..."}
   ],
   "laboratorios": [
     {"nombre":"...","codigoCups":"código CUPS Colombia si lo conoces, ej: 902336","tipo":"laboratorio|imagenologia|otro","indicacion":"...","prioridad":"urgente|rutina"}

@@ -23,6 +23,7 @@ export interface ICita extends Document {
     modelo?: string;
     campos?: Record<string, any>;
     camposAnteriores?: Record<string, any>;
+    revisionCie10?: { sinCodigo: string[]; revisarRelacion: boolean };
     version?: number;
   };
   motivoCancelacion?: string;
@@ -119,6 +120,10 @@ const CitaSchema = new Schema<ICita>(
         iniciadoEn: { type: Date, required: true }, completadoEn: Date,
         interrogatorioId: { type: Schema.Types.ObjectId, ref: 'Interrogatorio' },
         modelo: String, campos: Schema.Types.Mixed, camposAnteriores: Schema.Types.Mixed, version: Number,
+        revisionCie10: {
+          type: new Schema({ sinCodigo: [String], revisarRelacion: Boolean }, { _id: false }),
+          default: undefined,
+        },
       }, { _id: false }),
       default: undefined,
       select: false,

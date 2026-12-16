@@ -6,6 +6,8 @@ const CAMPOS = new Set([
   'eaExamenesPrevios', 'eaResultadosRelevantes', 'eaConsultasAnteriores', 'eaEstadoActual',
   'antecedentes', 'antecedentesPatologicos', 'antecedentesFarmacologicos', 'antecedentesQuirurgicos',
   'antecedentesAlergicos', 'antecedentesFamiliares', 'revisionSistemas', 'signosVitales',
+  'anpAlimentacion', 'anpActividadFisica', 'anpExposiciones', 'anpExposicionPsicosocial',
+  'anpInmunizaciones', 'anpHabitos', 'anpVivienda',
   'examenMedico', 'diagnosticos', 'analisisyplan', 'edad', 'sex'
 ]);
 

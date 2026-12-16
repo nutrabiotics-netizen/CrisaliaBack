@@ -87,6 +87,9 @@ class HistoriaClinicaService {
       },
       {
         ...datosActualizados,
+        // El editor actual envía la lista completa, incluso al vaciarla. Conservar los parches de otras secciones.
+        ...(datosActualizados.eaSintomas !== undefined && datosActualizados.eaSintomasAsociados === undefined
+          ? { $unset: { eaSintomasAsociados: 1 } } : {}),
         actualizadoPor: actualizadoPor ? historiaId : undefined,
         actualizadoPorRol: actualizadoPorRol || 'Medico'
       },

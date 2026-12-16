@@ -90,6 +90,31 @@ export async function getCie10ByCode(codigo: string): Promise<Cie10SearchResult 
   return doc ? toDTO(doc as unknown as ICie10) : null;
 }
 
+type DescripcionCie10 = Pick<Cie10SearchResult, 'codigo' | 'descripcion'>;
+
+/** Equivalencias del importador SISPRO. Se respeta primero el código exacto y nunca un prefijo. */
+function variantesCodigo(codigo: string): string[] {
+  const plano = codigo.replace('.', '');
+  if (/^[A-Z]\d{2}X?$/.test(plano)) {
+    const base = plano.slice(0, 3);
+    return [codigo, base, base + 'X', base + '.X'];
+  }
+  return [codigo, plano, `${plano.slice(0, 3)}.${plano.slice(3)}`];
+}
+
+export async function getDescripcionesCie10(codigos: string[]): Promise<DescripcionCie10[]> {
+  const solicitados = [...new Set(codigos.map(c => c.trim().toUpperCase()))];
+  if (!solicitados.length) return [];
+  const variantes = [...new Set(solicitados.flatMap(variantesCodigo))];
+  const docs = await Cie10.find({ activo: true, codigo: { $in: variantes } })
+    .select('codigo descripcion -_id').maxTimeMS(5000).lean<DescripcionCie10[]>();
+  const catalogo = new Map(docs.map(d => [d.codigo, d.descripcion]));
+  return solicitados.flatMap(codigo => {
+    const descripcion = variantesCodigo(codigo).map(c => catalogo.get(c)).find(Boolean);
+    return descripcion ? [{ codigo, descripcion }] : [];
+  });
+}
+
 /** Cuenta total de códigos cargados (para debug). */
 export async function countCie10(): Promise<number> {
   return Cie10.countDocuments({ activo: true });

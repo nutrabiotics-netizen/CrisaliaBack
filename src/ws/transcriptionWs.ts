@@ -21,6 +21,8 @@ import {
   type TranscriptStreamEvent
 } from '../services/transcription/streaming/transcribeStreamingService';
 import { invokeBedrockAgent, parseBedrockResponse } from '../services/ai/bedrock.service';
+import { estiloVidaDeclarado } from '../services/ai/estiloVidaHC';
+import { contextoFuncionalHC } from '../services/ai/contextoFuncionalHC';
 import Paciente from '../models/Paciente';
 import Interrogatorio from '../models/Interrogatorio';
 import Material from '../models/Material';
@@ -370,7 +372,7 @@ export function registerTranscriptionHandlers(wss: WebSocketServer): void {
           const [paciente, interrogatorio] = await Promise.all([
             pId ? Paciente.findById(pId).lean() : null,
             pId ? Interrogatorio.findOne({ pacienteId: pId })
-                    .sort({ updatedAt: -1 }).lean() : null,
+                    .sort({ createdAt: -1 }).lean() : null,
           ]);
           console.log('[TranscriptionWS] interrogatorio lookup', {
             pId,
@@ -513,6 +515,8 @@ export function registerTranscriptionHandlers(wss: WebSocketServer): void {
 
           const responseText = await invokeBedrockAgent({
             patientHistoryContext: patientContext,
+            estiloVidaDeclarado: estiloVidaDeclarado(interrogatorio?.respuestas ?? {}),
+            contextoFuncional: contextoFuncionalHC(interrogatorio),
             transcriptionSegment: msg.transcription,
             isPartial: msg.isPartial,
             currentSections: msg.currentSections,

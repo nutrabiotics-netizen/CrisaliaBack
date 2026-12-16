@@ -7,6 +7,9 @@ import { cargarSecciones } from '../../../services/ai/anamnesisOrchestratorServi
 import { contextoClinicoRDA } from '../../../services/paciente/preguntasRDAFlow';
 import { preguntasParaPrellenado, respuestasParaPrellenado, camposFaltantesPrellenadoHC } from '../../../services/ai/prellenadoHCFlow';
 import { generarPrellenadoHC, MODELO_PRELLENADO_HC } from '../../../services/ai/prellenadoHCService';
+import { contextoFuncionalHC } from '../../../services/ai/contextoFuncionalHC';
+
+const VERSION_PRELLENADO = 6;
 
 /** Una generación inicial por cita. Solo un reintento explícito recupera un fallo. */
 export const prellenadoHCConsulta = async (req: AuthRequest, res: Response): Promise<void> => {
@@ -37,6 +40,7 @@ export const prellenadoHCConsulta = async (req: AuthRequest, res: Response): Pro
       res.status(estado === 'procesando' ? 202 : 200).json({ success: true, data: {
         estado, revision: dato?.iniciadoEn ? new Date(dato.iniciadoEn).toISOString() : undefined,
         ...(estado === 'completado' ? { campos: dato.campos ?? {}, modelo: dato.modelo, camposAnteriores: dato.camposAnteriores } : {}),
+        ...(estado === 'completado' && dato.revisionCie10 ? { revisionCie10: dato.revisionCie10 } : {}),
         ...(diagnosticosPendientes(dato) ? { campos: dato.campos, motivoReintento: 'diagnosticos' } : {}),
         ...(clasificacionPendiente(dato) ? { campos: dato.campos, motivoReintento: 'clasificacion' } : {}),
       } });
@@ -57,7 +61,7 @@ export const prellenadoHCConsulta = async (req: AuthRequest, res: Response): Pro
       : { 'prellenadoHCIA.estado': { $exists: false } };
     const tomada = await Cita.findOneAndUpdate({ ...filtro, ...condicion,
       estado: { $nin: ['cancelada', 'completada'] } },
-    { $set: { prellenadoHCIA: { estado: 'procesando', iniciadoEn, modelo: MODELO_PRELLENADO_HC, version: 5,
+    { $set: { prellenadoHCIA: { estado: 'procesando', iniciadoEn, modelo: MODELO_PRELLENADO_HC, version: VERSION_PRELLENADO,
       ...(camposAnteriores ? { camposAnteriores } : {}) } } }, { new: true }).lean();
     if (!tomada) {
       cita = await Cita.findOne(filtro).select('pacienteId estado +prellenadoHCIA').lean();
@@ -67,7 +71,8 @@ export const prellenadoHCConsulta = async (req: AuthRequest, res: Response): Pro
     const filtroGeneracion = { ...filtro, 'prellenadoHCIA.iniciadoEn': iniciadoEn, 'prellenadoHCIA.estado': 'procesando' };
     try {
       const interrogatorio = await Interrogatorio.findOne({ pacienteId: cita.pacienteId }).sort({ createdAt: -1 })
-        .select('respuestas fase1.preguntas fase2.preguntas').lean();
+        .select('respuestas fase1.preguntas fase2.preguntas fase2.estado fase2.decision fase2Reinicio.pendiente ' +
+          'analisisFisiologicoIA recomendacionAutomatica.estrategiasFuncionales recomendacionAutomatica.llamadoAccion perfilRadar.json perfilRadar.textoAnalisis').lean();
       const respuestas = respuestasParaPrellenado(interrogatorio?.respuestas);
       const rda = contextoClinicoRDA(interrogatorio?.respuestas ?? {});
       if (!Object.keys(respuestas).length && !Object.keys(rda).length) {
@@ -77,15 +82,17 @@ export const prellenadoHCConsulta = async (req: AuthRequest, res: Response): Pro
       const ids = [...new Set(Object.keys(respuestas).map(k => k.match(/^(s\d{2})_/)?.[1]).filter((id): id is string => !!id))];
       const catalogo = Object.values(cargarSecciones(ids)).flatMap((s: any) => s.questions ?? []);
       const preguntas = preguntasParaPrellenado(respuestas, [...catalogo, ...(interrogatorio?.fase1?.preguntas ?? []), ...(interrogatorio?.fase2?.preguntas ?? [])]);
-      const campos = await generarPrellenadoHC({ respuestas, preguntas, datosRDADeclarados: rda });
+      const { revisionCie10, ...campos } = await generarPrellenadoHC({
+        respuestas, preguntas, datosRDADeclarados: rda, ...contextoFuncionalHC(interrogatorio),
+      });
       if (camposFaltantesPrellenadoHC(campos, respuestas).length) throw new Error('PRELLENADO_INCOMPLETO');
-      const resultado = { estado: 'completado', campos, camposAnteriores, iniciadoEn, version: 5, modelo: MODELO_PRELLENADO_HC };
+      const resultado = { estado: 'completado', campos, camposAnteriores, revisionCie10, iniciadoEn, version: VERSION_PRELLENADO, modelo: MODELO_PRELLENADO_HC };
       await Cita.updateOne(filtroGeneracion, { $set: { 'prellenadoHCIA.estado': resultado.estado, 'prellenadoHCIA.campos': campos,
+        ...(revisionCie10 && { 'prellenadoHCIA.revisionCie10': revisionCie10 }),
         'prellenadoHCIA.interrogatorioId': interrogatorio?._id, 'prellenadoHCIA.completadoEn': new Date() } });
       await responder(resultado);
     } catch (error) {
-      // No exponer respuestas clínicas ni errores del proveedor. Tampoco reintentar
-      // automáticamente: durante la consulta sigue disponible el botón de actualización.
+      // Los fallos del borrador clínico siguen requiriendo un reintento explícito.
       const estado = error instanceof Error && error.message === 'PRELLENADO_INCOMPLETO' ? 'incompleto' : 'fallido';
       await Cita.updateOne(filtroGeneracion, { $set: { 'prellenadoHCIA.estado': estado, 'prellenadoHCIA.completadoEn': new Date() } });
       await responder({ estado, iniciadoEn });

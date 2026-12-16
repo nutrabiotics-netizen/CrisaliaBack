@@ -10,7 +10,7 @@ import { cargarClasificadorProductos } from '../../services/ai/catalogoClasifica
 
 const MEDS_FALLBACK_SYSTEM = `Eres un asistente clínico de apoyo al médico. Basándote en el cuadro clínico, recomienda: medicamentos, suplementos/nutracéuticos, hábitos/alimentación y laboratorios/estudios.
 ${INSTRUCCIONES_CONCENTRACION_RECOMENDACIONES}
-Devuelve SOLO JSON válido: {"medicamentos":[{"nombre":"...","concentracion":"...","unidadMedida":"...","dosis":"...","frecuencia":"...","indicacion":"...","componentes":"..."}],"suplementos":[{"nombre":"...","concentracion":"...","unidadMedida":"...","dosis":"...","frecuencia":"...","indicacion":"...","beneficio":"...","componentes":"..."}],"habitos":[{"categoria":"alimentacion|ejercicio|sueño|estres|otro","recomendacion":"...","razon":"..."}],"laboratorios":[{"nombre":"...","codigoCups":"código CUPS Colombia si lo conoces","tipo":"laboratorio|imagenologia|otro","indicacion":"...","prioridad":"urgente|rutina"}]}. Si no hay nada en alguna categoría devuelve array vacío.`;
+Devuelve SOLO JSON válido: {"medicamentos":[{"nombre":"...","concentracion":"...","unidadMedida":"...","dosis":"...","frecuencia":"...","indicacion":"...","componentes":"..."}],"suplementos":[{"nombre":"...","concentracion":"...","unidadMedida":"...","dosis":"...","frecuencia":"...","indicacion":"...","beneficio":"...","componentes":"..."}],"habitos":[{"categoria":"alimentacion|hidratacion|ejercicio|sueño|respiracion|otro","recomendacion":"...","razon":"..."}],"laboratorios":[{"nombre":"...","codigoCups":"código CUPS Colombia si lo conoces","tipo":"laboratorio|imagenologia|otro","indicacion":"...","prioridad":"urgente|rutina"}]}. Si no hay nada en alguna categoría devuelve array vacío.`;
 
 const router = Router();
 
@@ -81,7 +81,7 @@ router.post(
           if (hc?.motivoConsulta?.motivoPrincipal) inputAgent.motivoConsulta = hc.motivoConsulta.motivoPrincipal;
           if (hc?.enfermedadActual) {
             const ea = hc.enfermedadActual;
-            inputAgent.enfermedadActual = [ea.evolucion, ea.sintomasAsociados, ea.estadoActual].filter(Boolean).join('. ');
+            inputAgent.enfermedadActual = [ea.sintomas, ea.sintomasAsociados, ea.evolucion, ea.estadoActual].filter(Boolean).join('. ');
             inputAgent.medicamentosActuales = ea.medicamentosUtilizados;
           }
           if (hc?.antecedentes) {

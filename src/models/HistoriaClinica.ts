@@ -57,10 +57,14 @@ export interface IHistoriaClinica extends Document {
   agoVidaSexual?: string;
   agoTamizajes?: string;
 
-  // Antecedentes Personales No Patológicos
-  anpHabitos?: string;
+  // Antecedentes estilo de vida y hábitos
   anpAlimentacion?: string;
+  anpActividadFisica?: string;
+  anpExposiciones?: string;
+  anpExposicionPsicosocial?: string;
   anpInmunizaciones?: string;
+  // Texto histórico de historias anteriores, sin reclasificar información ambigua.
+  anpHabitos?: string;
   anpVivienda?: string;
 
   // Antecedentes Personales Patológicos
@@ -299,7 +303,9 @@ const HistoriaClinicaSchema = new Schema<IHistoriaClinica>(
     afhEnfermedades: String, afhCausaMuerte: String,
     agoMenarquia: String, agoRitmoMenstrual: String, agoFUR: String,
     agoFormulaObstetrica: String, agoVidaSexual: String, agoTamizajes: String,
-    anpHabitos: String, anpAlimentacion: String, anpInmunizaciones: String, anpVivienda: String,
+    anpAlimentacion: String, anpActividadFisica: String, anpExposiciones: String,
+    anpExposicionPsicosocial: String, anpInmunizaciones: String,
+    anpHabitos: String, anpVivienda: String,
     appEnfermedadesInfancia: String, appEnfermedadesCronicas: String,
     appQuirurgicos: String, appTraumaticos: String, appAlergicos: String,
     appFarmacologicos: String, appTransfusionales: String, appHospitalizaciones: String,

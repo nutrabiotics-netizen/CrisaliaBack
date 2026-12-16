@@ -1,4 +1,5 @@
 import OpenAI from 'openai';
+import { prepararEstiloVida } from '../ai/estiloVidaHC';
 
 const openai = new OpenAI({
   apiKey: process.env.OPENAI_API_KEY
@@ -31,7 +32,12 @@ export interface HistoriaClinica {
     alergicos: string;
     familiares: string;
     ginecologicos: string;
-    toxicos: string;
+    alimentacion: string;
+    actividadFisica: string;
+    exposiciones: string;
+    exposicionPsicosocial: string;
+    inmunizaciones: string;
+    toxicos?: string;
   };
 }
 
@@ -98,9 +104,10 @@ IMPORTANTE: NUNCA incluyas identificadores técnicos de campo (como s01, s19, s2
     const escala: Record<number, string> = { 0: 'nunca/ausente', 1: 'leve', 2: 'moderado', 3: 'intenso/frecuente' };
 
     const camposClinicos: string[] = [];
+    const estiloVida = prepararEstiloVida(respuestas);
 
     Object.entries(respuestas).forEach(([id, valor]) => {
-      if (EXCLUIR.has(id)) return;
+      if (EXCLUIR.has(id) || estiloVida.incluidas.has(id)) return;
       if (valor === null || valor === undefined || valor === '') return;
       if (Array.isArray(valor) && valor.length === 0) return;
 
@@ -122,6 +129,10 @@ IMPORTANTE: NUNCA incluyas identificadores técnicos de campo (como s01, s19, s2
 
       camposClinicos.push(`${id}: ${valorStr}`);
     });
+    if (estiloVida.incluidas.size) {
+      camposClinicos.push('Respuestas sobre estilo de vida y hábitos con sus propias escalas y unidades (datos del paciente):',
+        JSON.stringify(estiloVida.datos));
+    }
 
     // Helper para limpiar IDs de campo (s01_, s19_sifo, (s04), etc.) de los textos
     const limpiarIds = (texto: string): string =>
@@ -153,10 +164,12 @@ Los IDs siguen el formato sXX_campo (s01=datos generales, s03=motivo de consulta
 Escala síntomas: 0=nunca/ausente, 1=leve, 2=moderado, 3=intenso/frecuente.
 
 INSTRUCCIONES PARA REDACCIÓN:
-- Escribe en prosa clínica completa, no en listas ni frases sueltas. Mínimo 2-4 oraciones por subcampo cuando haya datos disponibles, excepto el motivo principal, que debe ser una única razón de consulta resumida en una o dos frases.
+- Usa prosa clínica completa de 2 a 4 oraciones por subcampo cuando haya datos disponibles. El motivo principal debe ser una única razón de consulta resumida en una o dos frases. En Síntomas usa una lista, con una línea por síntoma.
+- En los cinco apartados de estilo de vida y hábitos registra de forma concisa solo lo declarado, sin extensión mínima. Respeta negaciones, dudas, fechas y unidades propias de cada respuesta. No apliques la escala de síntomas a cantidades, frecuencia de ejercicio ni estrés de 0 a 10. No presentes recomendaciones como hábitos actuales.
+- Separa los factores químicos, físicos y biológicos de los psicosociales según su tipo y detalle en exposicionDeclarada. No deduzcas exposición por ocupación o vivienda ni clasifiques otros factores como tóxicos. Incertidumbre no significa ausencia de exposición.
 - MOTIVO_CONSULTA contiene únicamente Motivo principal. El tiempo de evolución y la descripción de síntomas pertenecen a ENFERMEDAD_ACTUAL; no los incluyas como subcampos del motivo.
 - Integra los datos del interrogatorio con razonamiento clínico funcional. No te limites a transcribir — interpreta, correlaciona y contextualiza.
-- Si hay datos de múltiples secciones relevantes para un subcampo, incorpóralos todos (ej: Síntomas asociados puede incluir datos de digestión, sueño, energía, etc.).
+- Si hay datos de múltiples secciones relevantes para un subcampo, incorpóralos todos (ej: Síntomas puede incluir datos de digestión, sueño, energía, etc.).
 - Si un dato no está disponible, escribe "No reportado" — no inventes ni supongas.
 - En s01_enfermedades_familia, conserva cada familiar y sus enfermedades por separado en Antecedentes > Familiares. Usa familiar.descripcion (Mamá, Papá, Abuelo materno, Abuelo paterno, Abuela materna o Abuela paterna) cuando exista; en registros anteriores usa únicamente parentesco.descripcion. No deduzcas el familiar específico a partir del código RDA ni mezcles personas que compartan ese código. Si estado es "no_conoce", expresa desconocimiento, no ausencia de antecedentes. Estas enfermedades corresponden a los familiares, no al paciente. Describe solo lo registrado, sin añadir oraciones para completar una extensión mínima.
 - En antecedentes abiertos (s05_dx_* personales y s01_enfermedades_familia), preserva TODAS las condiciones de textoOriginal y aclaraciones, incluidas negaciones y dudas. Los códigos con estadoCodificacion="sugerida" son correspondencias propuestas, pendientes de validación médica; no los conviertas en diagnósticos confirmados ni sustituyas el relato por el nombre del catálogo. Si estadoCodificacion="pendiente" conserva el relato sin inventar código ni enfermedad. estado/estadoDeclaracion="no_sabe" expresa desconocimiento, distinto de "ninguna". No omitas condiciones porque carezcan de código.
@@ -173,11 +186,10 @@ Motivo principal: [Una única razón por la que el paciente consulta, resumida e
 
 ENFERMEDAD_ACTUAL:
 Tiempo de evolución: [Duración exacta o aproximada del cuadro, según lo reportado]
-Síntomas: [Descripción detallada de los síntomas principales, naturaleza, localización, características e impacto funcional reportados]
+Síntomas: [Incluye los síntomas principales y acompañantes del cuadro actual sin duplicados, un síntoma por línea con guion inicial. Conserva naturaleza, localización, intensidad, frecuencia, impacto funcional, negaciones e incertidumbre según lo reportado]
 Inicio: [Circunstancias, contexto y momento de aparición del cuadro. Factores asociados al inicio]
 Forma de aparición: [Si fue súbita, gradual, relacionada con un evento específico, estrés, cambio de hábitos, etc.]
 Evolución: [Curso temporal del cuadro: si ha mejorado, empeorado, fluctuado. Hitos relevantes en la evolución]
-Síntomas asociados: [Todos los síntomas acompañantes reportados en el interrogatorio, organizados por sistemas. Incluir intensidad y frecuencia cuando estén disponibles]
 Factores desencadenantes: [Situaciones, actividades, alimentos, emociones u otros factores que desencadenan o precipitan los síntomas]
 Factores que mejoran o empeoran: [Descripción detallada de qué alivia y qué agrava el cuadro]
 Tratamientos realizados: [Tratamientos previos o actuales para este motivo de consulta: farmacológicos, no farmacológicos, alternativos]
@@ -194,7 +206,11 @@ Quirúrgicos: [Procedimientos quirúrgicos previos con año aproximado si está 
 Alérgicos: [Alergias a medicamentos, alimentos, ambientales. Tipo de reacción si se reportó]
 Familiares: [Enfermedades relevantes en familiares de primer y segundo grado con parentesco]
 Ginecológicos: [Para pacientes femeninas: ciclo menstrual, paridad, anticonceptivos, menopausia, etc. Escribir "No aplica" solo si es masculino]
-Tóxicos: [Tabaco (cantidad, años), alcohol (frecuencia, cantidad), otras sustancias, exposiciones ocupacionales o ambientales relevantes]
+Alimentación: [Patrón de alimentación, frecuencia de comidas, bebidas y restricciones declaradas]
+Actividad física y ejercicio: [Actividad habitual, tipo, intensidad, frecuencia, duración y sedentarismo declarados]
+Exposiciones a tóxicos químicos, físicos y biológicos: [Tabaco, alcohol, otras sustancias y exposiciones laborales o ambientales con tipo de agente, frecuencia y duración cuando se conozcan. Distingue consumo actual de pasado]
+Exposición psicosocial: [Estrés y su escala, entorno familiar, social o laboral y red de apoyo]
+Inmunizaciones: [Vacunas, dosis, fechas y reacciones referidas. No infieras esquema completo ni causalidad. No clasifiques la vacunación como exposición tóxica]
 
 OBJETIVOS:
 - [Objetivo terapéutico 1: específico, medible, priorizado por urgencia clínica]
@@ -221,7 +237,8 @@ OBSERVACIONES:
 
     // Helper: extrae subcampo "Label: valor" de un bloque
     const extraerSubcampo = (bloque: string, label: string): string => {
-      const m = bloque.match(new RegExp(`${label}:\\s*(.+?)(?=\\n[A-ZÁÉÍÓÚa-záéíóú][^:]*:|$)`, 's'));
+      // La siguiente etiqueta debe acabar en la misma línea para no truncar listas sin viñetas.
+      const m = bloque.match(new RegExp(`${label}:\\s*(.+?)(?=\\n[A-ZÁÉÍÓÚa-záéíóú][^:\\n]*:|$)`, 's'));
       return m ? m[1].trim() : 'No reportado';
     };
 
@@ -251,7 +268,7 @@ OBSERVACIONES:
         inicio:                    extraerSubcampo(bloqueEnfActual, 'Inicio'),
         formaAparicion:            extraerSubcampo(bloqueEnfActual, 'Forma de aparición'),
         evolucion:                 extraerSubcampo(bloqueEnfActual, 'Evolución'),
-        sintomasAsociados:         extraerSubcampo(bloqueEnfActual, 'Síntomas asociados'),
+        sintomasAsociados:         /Síntomas asociados:/.test(bloqueEnfActual) ? extraerSubcampo(bloqueEnfActual, 'Síntomas asociados') : '',
         factoresDesencadenantes:   extraerSubcampo(bloqueEnfActual, 'Factores desencadenantes'),
         factoresMejoranEmpeoran:   extraerSubcampo(bloqueEnfActual, 'Factores que mejoran o empeoran'),
         tratamientosRealizados:    extraerSubcampo(bloqueEnfActual, 'Tratamientos realizados'),
@@ -268,7 +285,12 @@ OBSERVACIONES:
         alergicos:     extraerSubcampo(bloqueAntec, 'Alérgicos'),
         familiares:    extraerSubcampo(bloqueAntec, 'Familiares'),
         ginecologicos: extraerSubcampo(bloqueAntec, 'Ginecológicos'),
-        toxicos:       extraerSubcampo(bloqueAntec, 'Tóxicos'),
+        alimentacion: extraerSubcampo(bloqueAntec, 'Alimentación'),
+        actividadFisica: extraerSubcampo(bloqueAntec, 'Actividad física y ejercicio'),
+        exposiciones: extraerSubcampo(bloqueAntec, 'Exposiciones a tóxicos químicos, físicos y biológicos'),
+        exposicionPsicosocial: extraerSubcampo(bloqueAntec, 'Exposición psicosocial'),
+        inmunizaciones: extraerSubcampo(bloqueAntec, 'Inmunizaciones'),
+        ...(/^Tóxicos:/m.test(bloqueAntec) ? { toxicos: extraerSubcampo(bloqueAntec, 'Tóxicos') } : {}),
       },
     };
 
