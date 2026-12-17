@@ -14,10 +14,25 @@ import { AuthRequest } from '../../../middleware/auth';
 import Cita from '../../../models/Cita';
 import Interrogatorio from '../../../models/Interrogatorio';
 import HistoriaClinica from '../../../models/HistoriaClinica';
+import Paraclinico from '../../../models/Paraclinico';
 import Paciente from '../../../models/Paciente';
 import CompartirHistorial from '../../../models/CompartirHistorial';
 import { handleError } from '../../../utils/errors';
 import { elegirProximaCita } from '../../../utils/citaFechaHora';
+
+// Campos usados por buildTextoNarrativoS03, incluidos los interrogatorios antiguos.
+const camposMotivo = [
+  's03_sintomas_tabla', 's03_limitacion', 's03_evento_inicio', 's03_ultima_vez_bien',
+  's03_objetivo_a', 's03_objetivo_b', 's03_objetivo_c', 's03_objetivo_d',
+  'sintoma_principal', 'intensidad', 'frecuencia_semanal', 'hora_agravamiento', 'tiempo_evolucion',
+  'factores_agravantes', 'factores_aliviantes', 'limitacion_vida_diaria', 'eventos_coincidentes',
+  'epoca_bienestar', 'objetivo_principal', 'objetivos_secundarios',
+];
+const proyeccionMotivo = Object.fromEntries(camposMotivo.map(k => [k, '$respuestas.' + k]));
+
+function porId<T extends { _id: unknown }>(filas: T[]) {
+  return new Map(filas.map(f => [String(f._id), f]));
+}
 
 // ─── Listar pacientes con su estado de seguimiento ───────────────────────────
 
@@ -48,95 +63,103 @@ export const listarSeguimiento = async (
     const compartidoMap = new Map(compartidos.map(c => [c.pacienteId.toString(), c.secciones]));
 
     // Unión sin duplicados
-    const todosIds = [...new Set([
+    const pacientesIds = [...new Set([
       ...idsPorCita.map((id: any) => id.toString()),
       ...idsPorCompartir,
     ])].map(id => new mongoose.Types.ObjectId(id));
 
-    const pacientesIds = todosIds;
 
     if (pacientesIds.length === 0) {
       res.json({ success: true, data: [] });
       return;
     }
 
-    // 2. Para cada paciente, obtener datos en paralelo
+    const vista = req.query.vista;
+    const tarjetas = vista === 'dashboard' || vista === 'pacientes';
+    const conCita = new Set(idsPorCita.map(String));
+    const permitidos = (seccion: 'interrogatorio' | 'paraclinicos') => pacientesIds.filter(id =>
+      conCita.has(String(id)) || compartidoMap.get(String(id))?.includes(seccion));
     const ahora = new Date();
-    // Obtener la fecha de hoy en Colombia (UTC-5) y usar medianoche UTC de ese día
-    // Esto incluye citas almacenadas como T00:00:00Z o T05:00:00Z
-    const colombiaDateStr = ahora.toLocaleDateString('en-CA', { timeZone: 'America/Bogota' });
-    const inicioDia = new Date(colombiaDateStr + 'T00:00:00.000Z');
+    const dia = ahora.toLocaleDateString('en-CA', { timeZone: 'America/Bogota' });
+    const inicioDia = new Date(dia + 'T00:00:00.000Z');
+    const filtro = { medicoId: medicoObjId, pacienteId: { $in: pacientesIds } };
 
-    const resultados = await Promise.all(
-      pacientesIds.map(async (pacienteId) => {
-        const [paciente, citasPendientes, ultimaCita, ultimoInterrogatorio, totalHC] =
-          await Promise.all([
-            Paciente.findById(pacienteId)
-              .select('nombre apellido email foto fechaNacimiento')
-              .lean(),
+    // Las tarjetas no usan ni el historial de citas completadas ni el recuento de historias.
+    const [perfiles, citas, ultimas, historias, interrogatorios, laboratorios] = await Promise.all([
+      Paciente.find({ _id: { $in: pacientesIds } })
+        .select(tarjetas ? 'nombre apellido fechaNacimiento' : 'nombre apellido email foto fechaNacimiento').lean(),
+      Cita.find({ ...filtro, fecha: { $gte: inicioDia },
+        estado: { $in: ['pendiente', 'confirmada', 'en_espera', 'en_consulta'] } })
+        .select('pacienteId fecha hora tipo modalidad estado').lean(),
+      tarjetas ? [] : Cita.aggregate([
+        { $match: { ...filtro, estado: 'completada' } },
+        { $sort: { fecha: -1, _id: -1 } },
+        { $group: { _id: '$pacienteId', cita: { $first: {
+          _id: '$_id', fecha: '$fecha', hora: '$hora', tipo: '$tipo',
+        } } } },
+      ]),
+      tarjetas ? [] : HistoriaClinica.aggregate([
+        { $match: { ...filtro, activo: { $ne: false } } },
+        { $group: { _id: '$pacienteId', total: { $sum: 1 } } },
+      ]),
+      Interrogatorio.aggregate([
+        { $match: { pacienteId: { $in: permitidos('interrogatorio') } } },
+        { $sort: { createdAt: -1, _id: -1 } },
+        { $group: { _id: '$pacienteId', resumen: { $first: {
+          _id: '$_id', tipo: '$tipo', estado: '$estado', progreso: { $ifNull: ['$progreso', 0] },
+          revisadoPorMedico: { $ifNull: ['$revisadoPorMedico', null] }, updatedAt: '$updatedAt',
+          tieneAnalisisIA: { $ne: [{ $ifNull: ['$analisisIA', ''] }, ''] },
+          ...(!tarjetas && { notasMedico: { $ifNull: ['$notasMedico', null] } }),
+          ...(vista === 'pacientes' && {
+            motivo: proyeccionMotivo,
+            tieneAlertaMedica: { $ne: [{ $ifNull: ['$alertaMedica.motivo', ''] }, ''] },
+            tienePerfilRadar: { $or: [
+              { $ifNull: ['$perfilRadar.generadoEn', false] },
+              { $ifNull: ['$analisisHormonal.fase1', false] },
+              { $ifNull: ['$analisisHormonal.fase2', false] },
+            ] },
+          }),
+        } } } },
+      ]),
+      !tarjetas ? [] : Paraclinico.aggregate([
+        { $match: { pacienteId: { $in: permitidos('paraclinicos') } } },
+        { $group: { _id: '$pacienteId', total: { $sum: 1 },
+          pendientes: { $sum: { $cond: ['$revisadoPorMedico', 0, 1] } } } },
+      ]),
+    ]);
 
-            Cita.find({
-              medicoId: medicoObjId,
-              pacienteId,
-              fecha: { $gte: inicioDia },
-              estado: { $in: ['pendiente', 'confirmada', 'en_espera', 'en_consulta'] }
-            })
-              .sort({ fecha: 1 })
-              .select('fecha hora tipo modalidad estado')
-              .lean(),
+    const perfilesPorId = porId(perfiles);
+    const ultimaPorId = porId(ultimas);
+    const historiasPorId = porId(historias);
+    const anamnesisPorId = porId(interrogatorios);
+    const labsPorId = porId(laboratorios);
+    const citasPorId = new Map<string, typeof citas>();
+    for (const cita of citas) {
+      const id = String(cita.pacienteId);
+      const grupo = citasPorId.get(id) ?? [];
+      grupo.push(cita);
+      citasPorId.set(id, grupo);
+    }
 
-            Cita.findOne({
-              medicoId: medicoObjId,
-              pacienteId,
-              estado: 'completada'
-            })
-              .sort({ fecha: -1 })
-              .select('fecha hora tipo')
-              .lean(),
-
-            Interrogatorio.findOne({ pacienteId })
-              .sort({ createdAt: -1 })
-              .select('tipo estado progreso analisisIA objetivos notasMedico revisadoPorMedico updatedAt')
-              .lean(),
-
-            HistoriaClinica.countDocuments({
-              medicoId: medicoObjId,
-              pacienteId,
-              activo: { $ne: false }
-            })
-          ]);
-
-        if (!paciente) return null;
-
-        const proximaCita = elegirProximaCita(citasPendientes, ahora);
-        const pacienteIdStr = pacienteId.toString();
-        const seccionesCompartidas = compartidoMap.get(pacienteIdStr);
-
-        return {
-          paciente,
-          proximaCita,
-          ultimaCita,
-          anamnesis: ultimoInterrogatorio
-            ? {
-                _id: ultimoInterrogatorio._id,
-                tipo: (ultimoInterrogatorio as any).tipo,
-                estado: (ultimoInterrogatorio as any).estado,
-                progreso: (ultimoInterrogatorio as any).progreso ?? 0,
-                tieneAnalisisIA: !!( ultimoInterrogatorio as any).analisisIA,
-                notasMedico: (ultimoInterrogatorio as any).notasMedico ?? null,
-                revisadoPorMedico: (ultimoInterrogatorio as any).revisadoPorMedico ?? null,
-                updatedAt: (ultimoInterrogatorio as any).updatedAt
-              }
-            : null,
-          totalHistoriasClinicas: totalHC,
-          historialCompartido: seccionesCompartidas
-            ? { activo: true, secciones: seccionesCompartidas }
-            : null,
-        };
-      })
-    );
-
-    const data = resultados.filter(Boolean);
+    const data = pacientesIds.flatMap(id => {
+      const clave = String(id);
+      const paciente = perfilesPorId.get(clave);
+      if (!paciente) return [];
+      const proxima = elegirProximaCita(citasPorId.get(clave) ?? [], ahora);
+      const secciones = compartidoMap.get(clave);
+      const labs = labsPorId.get(clave);
+      return [{
+        paciente,
+        proximaCita: proxima && { _id: proxima._id, fecha: proxima.fecha, hora: proxima.hora,
+          tipo: proxima.tipo, modalidad: proxima.modalidad, estado: proxima.estado },
+        anamnesis: anamnesisPorId.get(clave)?.resumen ?? null,
+        historialCompartido: secciones ? { activo: true, secciones } : null,
+        ...(tarjetas
+          ? { paraclinicos: { total: labs?.total ?? 0, pendientes: labs?.pendientes ?? 0 } }
+          : { ultimaCita: ultimaPorId.get(clave)?.cita ?? null,
+              totalHistoriasClinicas: historiasPorId.get(clave)?.total ?? 0 }),
+      }];
+    });
 
     res.json({ success: true, data });
   } catch (err: any) {
