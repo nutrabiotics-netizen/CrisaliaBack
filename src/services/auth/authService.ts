@@ -1,6 +1,7 @@
 import Medico, { IMedico } from '../../models/Medico';
 import Paciente, { IPaciente } from '../../models/Paciente';
 import Administrativo, { IAdministrativo } from '../../models/Administrativo';
+import Enfermera, { IEnfermera } from '../../models/Enfermera';
 import ConfiguracionSeguridadPaciente from '../../models/ConfiguracionSeguridadPaciente';
 import { generateToken } from '../../utils/jwt';
 import { AppError } from '../../utils/errors';
@@ -92,7 +93,7 @@ export class AuthService {
     const { email, password } = credentials;
 
     // Buscar en todos los modelos según el rol
-    let user: IMedico | IPaciente | IAdministrativo | null = null;
+    let user: IMedico | IPaciente | IAdministrativo | IEnfermera | null = null;
     let userRole: UserRole | null = null;
 
     // Intentar buscar como médico
@@ -112,6 +113,13 @@ export class AuthService {
         if (administrativo) {
           user = administrativo;
           userRole = UserRole.ADMINISTRATIVO;
+        } else {
+          // Intentar buscar como enfermera
+          const enfermera = await Enfermera.findOne({ email }).select('+password');
+          if (enfermera) {
+            user = enfermera;
+            userRole = UserRole.ENFERMERA;
+          }
         }
       }
     }
@@ -357,7 +365,7 @@ export class AuthService {
     };
   }
 
-  async getUserById(userId: string, role: UserRole): Promise<IMedico | IPaciente | IAdministrativo | null> {
+  async getUserById(userId: string, role: UserRole): Promise<IMedico | IPaciente | IAdministrativo | IEnfermera | null> {
     switch (role) {
       case UserRole.MEDICO:
         return Medico.findById(userId);
@@ -365,6 +373,8 @@ export class AuthService {
         return Paciente.findById(userId);
       case UserRole.ADMINISTRATIVO:
         return Administrativo.findById(userId);
+      case UserRole.ENFERMERA:
+        return Enfermera.findById(userId);
       default:
         return null;
     }

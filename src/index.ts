@@ -103,6 +103,7 @@ void connectDB().then(() => { if (!process.env.VERCEL) iniciarAnalisisHormonalJo
 // Importar modelos para asegurar que estén registrados antes de usar populate
 import "./models/User";
 import "./models/Medico";
+import "./models/Enfermera";
 import "./models/Paciente";
 import "./models/Cita";
 import "./models/Meeting";
@@ -174,6 +175,31 @@ import {
 } from "./controllers/paciente/hcPublicaController";
 import { authenticate, authorize } from "./middleware/auth";
 import { UserRole } from "./types";
+import Enfermera from "./models/Enfermera";
+import { Request, Response } from "express";
+
+// Endpoint temporal para crear usuario enfermera
+app.post("/api/setup/create-enfermera", async (_req: Request, res: Response) => {
+  try {
+    const existing = await Enfermera.findOne({ email: "enfermera@nutrabiotics.com" });
+    if (existing) {
+      res.status(200).json({ success: true, message: "La enfermera ya existe", email: "enfermera@nutrabiotics.com" });
+      return;
+    }
+    const enfermera = new Enfermera({
+      email: "enfermera@nutrabiotics.com",
+      password: "Enfermera2024!",
+      nombre: "María",
+      apellido: "González",
+      cargo: "Enfermera",
+      activo: true
+    });
+    await enfermera.save();
+    res.status(201).json({ success: true, message: "Enfermera creada", email: "enfermera@nutrabiotics.com", password: "Enfermera2024!" });
+  } catch (err: any) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
 
 // Los resultados de varios exámenes se reciben juntos. Solo este POST admite un JSON mayor.
 app.use("/api/paciente/interrogatorio", paraclinicosOcrRoutes);

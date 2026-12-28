@@ -148,6 +148,11 @@ export class AuthController {
         userData.telefono = user.telefono;
       }
 
+      if (userRole === 'enfermera' && 'cargo' in user) {
+        userData.cargo = user.cargo;
+        userData.telefono = user.telefono;
+      }
+
       res.status(200).json({
         success: true,
         data: userData

@@ -2,7 +2,8 @@
 export enum UserRole {
   MEDICO = 'medico',
   PACIENTE = 'paciente',
-  ADMINISTRATIVO = 'administrativo'
+  ADMINISTRATIVO = 'administrativo',
+  ENFERMERA = 'enfermera'
 }
 
 export interface User {
