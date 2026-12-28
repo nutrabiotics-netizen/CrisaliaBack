@@ -11,7 +11,8 @@ const product={nombre:'PRUEBA',concentracion:'',unidadMedida:'',dosis:'Documenta
 const result={medicamentos:[],suplementos:[product],habitos:[{categoria:'otro',recomendacion:'Recomendación sintética',razon:'Dato'}],laboratorios:[]};
 const trace=x=>({trace:{agentId:'YY3KJX4H78',trace:{orchestrationTrace:x}}});
 const tool=(name,text,id=name)=>[trace({invocationInput:{traceId:id,actionGroupInvocationInput:{actionGroupName:name}}}),trace({observation:{traceId:id,actionGroupInvocationOutput:{text}}})];
-const ready=[...tool('LLamarAgenteTerapeutico','[EVALUACION_TERAPEUTICA_AGRUPADA_COMPLETA_V1]\n⚠️ **PRUEBA**: Precaución documentada.'),...tool('AgenteAcademico','B principal y A complementario.')];
+const informeAcademico='### 🎓 Reporte Academico\n\nBorrador generado por IA para revisión médica.\n\nSíntesis ficticia [F1].\n\n**FUENTES CONSULTADAS**\n- [F1] IFM/ejemplo.pdf — «Pasaje de prueba»';
+const ready=[...tool('LLamarAgenteTerapeutico','[EVALUACION_TERAPEUTICA_AGRUPADA_COMPLETA_V1]\n⚠️ **PRUEBA**: Precaución documentada.'),...tool('AgenteAcademico',informeAcademico)];
 function harness(factory){
  const calls=[];
  const sdk={InvokeAgentCommand:class{constructor(input){this.input=input;}},BedrockAgentRuntimeClient:class{async send(command,options){calls.push(command.input);return {completion:factory(options.abortSignal)};}}};
@@ -49,10 +50,10 @@ test('primera ficha llega antes de terminar hábitos y estudios; mantiene las al
  });
  const final=await service.recomendarMedicamentosConsulta({motivoConsulta:'Caso ficticio',onItem:(c,i)=>{first=true;items.push([c,i]);}});
  assert.deepEqual(final,result);assert.equal(calls[0].streamingConfigurations.streamFinalResponse,true);
- assert.deepEqual(items[0],['suplementos',product]);assert.match(calls[0].inputText,/B principal, A complementario y B prevalente/);
+ assert.deepEqual(items[0],['suplementos',product]);assert.match(calls[0].inputText,/sin jerarquía entre fuentes/);
 });
 test('no adelanta productos excluidos, desconocidos o previos a la respuesta académica',async()=>{
- for(const events of [ready.slice(0,2),[...ready,...tool('LLamarAgenteTerapeutico','⛔ **PRUEBA**: Excluido.')],tool('AgenteAcademico','B principal')]){
+ for(const events of [ready.slice(0,2),[...ready,...tool('LLamarAgenteTerapeutico','⛔ **PRUEBA**: Excluido.')],tool('AgenteAcademico',informeAcademico)]){
   const items=[];const {service}=harness(async function*(){yield* events;yield {chunk:{bytes:Buffer.from(JSON.stringify(result))}};});
   const final=await service.recomendarMedicamentosConsulta({onItem:(c,i)=>items.push([c,i])});
   assert.equal(items.filter(([c])=>c==='suplementos').length,0);assert.equal(final.suplementos.length,0);

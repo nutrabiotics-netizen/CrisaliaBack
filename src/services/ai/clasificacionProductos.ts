@@ -87,7 +87,7 @@ export function crearClasificadorProductos(materiales: MaterialClasificable[]) {
       .map(([name, c]) => `${name}: ${c.tipo}.`),
     'Incluye los medicamentos clínicamente pertinentes que hayan superado la evaluación terapéutica. No los omitas ni los traslades a suplementos para dejar medicamentos vacío.',
     'No existe una cuota mínima: no añadas, sustituyas ni reclasifiques productos para conseguir al menos un medicamento. Si no hay uno pertinente y respaldado, medicamentos queda vacío.',
-    'La categoría no cambia contraindicaciones, precauciones, procedencia B/A ni habilita productos excluidos o acceso hormonal.',
+    'La categoría no cambia las contraindicaciones, las precauciones ni el respaldo documental. Tampoco habilita productos excluidos ni acceso hormonal.',
   ].join('\n');
   return { clasificar, resultado, instrucciones };
 }

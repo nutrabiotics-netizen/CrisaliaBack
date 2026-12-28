@@ -49,5 +49,7 @@ test('fitoterapéuticos y magistrales conservan su categoría de catálogo, sin 
   {codigo:'HORMONA',categoria:'MEDICAMENTOS MAGISTRAL'}]);
  assert.equal(c.clasificar(product('LAXESSENS')).category,'medicamentos');
  assert.doesNotMatch(c.instrucciones,/HORMONA/);
+ assert.doesNotMatch(c.instrucciones,/procedencia [AB]\/[AB]|origen [AB]\b/i);
+ assert.match(c.instrucciones,/respaldo documental/);
  assert.equal(c.resultado(base).medicamentos.length,0);
 });

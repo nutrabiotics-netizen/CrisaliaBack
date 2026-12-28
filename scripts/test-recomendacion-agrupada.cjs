@@ -18,6 +18,8 @@ function harness(answer, events = []) {
     } },
   };
   new Function('require', 'module', 'exports', 'console', 'process', compiled.outputText)(id => {
+    if (id === 'crypto') return require('node:crypto');
+    if (id === '../paciente/conexionOrigen') return {};
     if (id === './recomendacionStream') {
       const m = { exports: {} };
       const output = ts.transpileModule(fs.readFileSync(path.join(__dirname, '../src/services/ai/recomendacionStream.ts'), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } });
@@ -45,7 +47,10 @@ test('solicita una evaluación agrupada con contexto completo y conserva las con
   assert.match(prompt, /UNA solicitud completa a LLamarAgenteTerapeutico/);
   assert.match(prompt, /nombre comercial exacto/);
   assert.match(prompt, /incertidumbre de seguridad indispensable/);
-  assert.match(prompt, /B principal, A complementario y B prevalente/);
+  assert.match(prompt, /Consulta AgenteAcademico una vez/);
+  assert.match(prompt, /por relevancia clínica, sin jerarquía entre fuentes/);
+  assert.match(prompt, /referencias \[F#\] de FUENTES CONSULTADAS/);
+  assert.doesNotMatch(prompt, /B principal|A complementario|B prevalente|procedencia [AB]\/[AB]/i);
   assert.match(prompt, /Excluye los productos marcados como no recomendados o contraindicados/);
   assert.match(prompt, /No limites la cobertura clínica por cantidad de elementos/);
   assert.equal(calls[0].enableTrace, true);
