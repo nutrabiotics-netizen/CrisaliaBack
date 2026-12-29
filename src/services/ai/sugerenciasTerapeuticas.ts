@@ -85,12 +85,8 @@ export function entradaTerapeutica(doc: Fuente, modo: 'preliminar' | 'revision')
     hipotesisPorValorar: hipotesis.map(({ nombre, certeza, evidencia }) => ({ nombre, certeza, evidencia })),
     alertas: decision?.accion === 'generar_s37' ? decision.banderas_rojas : [],
   });
-  const previo = modo === 'revision' && preliminaresActivas() ? doc.sugerenciasFase2?.resultado : undefined;
-  const propuestaPrevia = previo ? JSON.stringify({
-    medicamentos: previo.medicamentos.map(p => p.nombre), suplementos: previo.suplementos.map(p => p.nombre),
-    habitos: previo.habitos.map(h => h.recomendacion), laboratorios: previo.laboratorios.map(l => l.nombre),
-  }) : undefined;
-  return { modo, contexto, propuestaPrevia, historica: !!fechaInterrogatorio };
+  // La consulta usa la entrevista confirmada, sin incorporar el borrador preliminar.
+  return { modo, contexto, historica: !!fechaInterrogatorio };
 }
 
 /** El médico solo recibe la revisión de su cita, sin reservas, errores internos ni datos de otras consultas. */
@@ -98,7 +94,7 @@ export function vistaTerapeutica(trabajo?: TrabajoTerapeutico, citaId?: string) 
   if (!trabajo) return { estado: 'sin_datos' as const };
   const revision = citaId ? trabajo.consultas?.[citaId] : undefined;
   const vencida = revision?.estado === 'procesando' && Date.now() - revision.iniciadoEn.getTime() > 720_000;
-  if (!preliminaresActivas() || trabajo.estado === 'solo_consulta') {
+  if (citaId || !preliminaresActivas() || trabajo.estado === 'solo_consulta') {
     return { estado: 'solo_consulta' as const, revision: trabajo.revision,
       consulta: vencida ? { id: revision.id, iniciadoEn: revision.iniciadoEn, estado: 'error' } : revision };
   }

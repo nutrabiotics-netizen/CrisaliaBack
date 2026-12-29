@@ -31,7 +31,8 @@ jobs:
             npm run build
 
             echo "Reiniciando backend..."
-            pm2 restart backend-nutrabiotics || pm2 start dist/server.js --name backend-nutrabiotics
+            export SUGERENCIAS_PRELIMINARES_FASE2=true
+            pm2 restart backend-nutrabiotics --update-env || pm2 start dist/server.js --name backend-nutrabiotics
             pm2 save
 
             echo "Deploy finalizado correctamente"
