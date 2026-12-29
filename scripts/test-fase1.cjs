@@ -8,6 +8,7 @@ const ts = require('typescript');
 const root = path.resolve(__dirname, '..');
 const quiet = { log() {}, warn() {}, info() {}, error() {} };
 function load(file, deps = {}) {
+  deps['../../../services/paraclinicos/laboratoriosInformes'] ??= {conLaboratorios: async (_, r) => r};
   const source = fs.readFileSync(path.join(root, file), 'utf8');
   const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true } }).outputText;
   const module = { exports: {} };

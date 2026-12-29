@@ -8,6 +8,7 @@ const root = path.resolve(__dirname, '..');
 const { harness: entrevista, accepted, complete } = require('./test-fase1.cjs');
 const clone = value => value === undefined ? undefined : structuredClone(value);
 function load(file, deps = {}) {
+  deps['../../../services/paraclinicos/laboratoriosInformes'] ??= {conLaboratorios: async (_, r) => r};
   const module = { exports: {} };
   const code = ts.transpileModule(fs.readFileSync(path.join(root, file), 'utf8'), { compilerOptions: {
     module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true,

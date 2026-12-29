@@ -95,6 +95,10 @@ test('el endpoint usa el origen guardado, nunca el permiso que envía el cliente
     const calls = [], writes = [];
     const doc = { _id: 'entrevista-sintetica', conexionOrigen, respuestas: { s03_sintoma_principal: 'Dato sintético' } };
     const controller = load('src/controllers/paciente/interrogatorio/interrogatorioController.ts', {
+      '../../../services/paraclinicos/laboratoriosInformes': { conLaboratorios: async (id, r) => {
+        assert.equal(id, 'paciente-sintetico');
+        return { ...r, laboratoriosBD: { informes: ['sintético'] } };
+      } },
       '../../../models/Paraclinico': {},
       '../../../services/paciente/interrogatorio/interrogatorioService': {},
       '../../../utils/auditoriaHelper': {},
@@ -112,6 +116,7 @@ test('el endpoint usa el origen guardado, nunca el permiso que envía el cliente
       body: { conexionOrigen: conexionOrigen === 1 ? 3 : 1, permitirProductos: true } }, { json() {} });
     assert.equal(calls.length, 1);
     assert.equal(calls[0].conexionOrigen, conexionOrigen);
+    assert.equal(calls[0].respuestasCompletas.laboratoriosBD.informes[0], 'sintético');
     assert.equal(writes.length, 1);
     assert.deepEqual(writes[0][1].$set.perfilRadar.politicaProductos,
       { version: 1, conexionOrigen: conexionOrigen ?? null, permitidos: conexionOrigen === 2 || conexionOrigen === 3 });

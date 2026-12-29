@@ -1,3 +1,4 @@
+import { conLaboratorios } from '../../paraclinicos/laboratoriosInformes';
 import Interrogatorio, { IInterrogatorio } from '../../../models/Interrogatorio';
 import openaiService from '../../openai/openaiService';
 import { AIService } from '../../ai/AIService';
@@ -189,14 +190,14 @@ class InterrogatorioService {
 
     // Generar análisis IA en segundo plano (no bloquea la respuesta al cliente)
     if (!analisisIA && Object.keys(interrogatorio.respuestas).length > 0) {
-      openaiService.analizarInterrogatorio(
-        interrogatorio.respuestas,
+      conLaboratorios(String(pacienteId), interrogatorio.respuestas).then(respuestas => openaiService.analizarInterrogatorio(
+        respuestas,
         {
           disfuncionesAgent: interrogatorio.analisisFisiologicoIA,
           notaMedico: (interrogatorio.recomendacionAutomatica as any)?.llamadoAccion,
           ordenAbordaje: (interrogatorio.recomendacionAutomatica as any)?.estrategiasFuncionales,
         }
-      ).then(async (analisis) => {
+      )).then(async (analisis) => {
         try {
           const update: Record<string, any> = {
             analisisIA:    analisis.analisisIA,
@@ -239,7 +240,7 @@ class InterrogatorioService {
     try {
       // Generar el análisis con la IA (Historia Clínica + Objetivos)
       const analisis = await openaiService.analizarInterrogatorio(
-        interrogatorioExistente.respuestas,
+        await conLaboratorios(String(pacienteId), interrogatorioExistente.respuestas),
         {
           disfuncionesAgent: interrogatorioExistente.analisisFisiologicoIA,
           notaMedico: (interrogatorioExistente.recomendacionAutomatica as any)?.llamadoAccion,

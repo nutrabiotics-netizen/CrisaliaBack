@@ -1,3 +1,4 @@
+import { conLaboratorios } from '../../../services/paraclinicos/laboratoriosInformes';
 import { Response } from 'express';
 import { AuthRequest } from '../../../middleware/auth';
 import interrogatorioService from '../../../services/paciente/interrogatorio/interrogatorioService';
@@ -578,7 +579,7 @@ export const generarPerfilRadarInterrogatorio = async (req: AuthRequest, res: Re
     const { textoAnalisis, perfilRadar } = await generarPerfilRadar({
       respuestasS01,
       respuestasS03,
-      respuestasCompletas: tieneDataFase2 ? respuestas : undefined,
+      respuestasCompletas: await conLaboratorios(String(pacienteId), tieneDataFase2 ? respuestas : {}),
       interrogatorioId: String(interrogatorioId),
       conexionOrigen: interrogatorio.conexionOrigen,
       timeoutMs: 300000, // 5 minutos

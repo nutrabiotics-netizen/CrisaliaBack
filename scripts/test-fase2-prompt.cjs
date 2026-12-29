@@ -76,6 +76,16 @@ test('el agrupamiento conserva bloques intercalados, valores repetidos, filas va
   comprobarCatalogo(await agente.prompt(), []);
 });
 
+test('los resultados de BD llegan a la síntesis sin modificar el interrogatorio', async () => {
+  const agente = orquestador(informe);
+  const h = harness({ agent: agente.agent, conLaboratorios: async (_, r) => ({
+    ...r, laboratoriosBD: { informes: [{ valores: [{nombre:'PruebaSintetica', valor:'1.23'}] }] }
+  }) });
+  assert.equal((await h.send()).statusCode, 200);
+  assert.match(agente.llamadas[0].inputText, /PruebaSintetica/);
+  assert.equal(h.doc.respuestas.laboratoriosBD, undefined);
+});
+
 test('una decisión compacta recorre solo las filas pendientes y conserva la prioridad de las preguntas', async () => {
   const doc = harness().doc;
   const tabla = sections.s19.questions.find(q => q.id === 's19_imo');

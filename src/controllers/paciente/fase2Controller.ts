@@ -1,3 +1,4 @@
+import { conLaboratorios } from '../../services/paraclinicos/laboratoriosInformes';
 import { randomUUID } from 'crypto';
 import { preliminaresActivas } from '../../config/sugerenciasPreliminares';
 import { prepararAnalisisHormonal } from '../../services/ai/hormonalFlow';
@@ -228,7 +229,10 @@ export const responderFase2 = async (req: AuthRequest, res: Response): Promise<v
       nuevos.push({ rol: 'usuario', texto: mensajeUsuario.trim() });
     } else {
       if (estado.estado !== 'decidiendo') throw new AppError('La ronda actual aún tiene una pregunta pendiente.', 409);
-      const contexto = { ...contextoClinicoFase2(r), ...(estado.temasProvisionales?.length && { archivosProvisionales: 'Solo orientaron preguntas. No atribuir resultados al paciente.' }) };
+      const enriquecido = await conLaboratorios(String(pacienteId), r);
+      const contexto = { ...contextoClinicoFase2(enriquecido),
+        ...(enriquecido.laboratoriosBD && { laboratoriosBD: enriquecido.laboratoriosBD }),
+        ...(estado.temasProvisionales?.length && { archivosProvisionales: 'Solo orientaron preguntas. No atribuir resultados al paciente.' }) };
       const scores = calcularScores(r, index.sections);
       const sessionId = preparacionToken ? `fase2-${id}-prep-${preparacionToken}` : `fase2-${id}-g${generacionFase2(doc)}`;
       let decision;
@@ -247,7 +251,8 @@ export const responderFase2 = async (req: AuthRequest, res: Response): Promise<v
           preguntasDisponibles: catalogo.filter(q => !respuestaGuardadaFase2(q, r)).map(q => ({ id: q.id, seccion: q.seccionId,
             items: q.items?.filter(i => !(typeof r[i.id] === 'number' && Number.isInteger(r[i.id]) && r[i.id] >= 0 && r[i.id] <= 3)).map(i => i.id) })),
           relatoAlerta: r.relatoAlertaFase2, errorDecision, historialReciente: estado.historial.filter(m => m.rol === 'usuario').slice(-12).map(({ rol, texto }) => ({ rol, texto })) }, {
-            sessionId, abortSignal: cancelacion?.signal }));
+            sessionId, abortSignal: cancelacion?.signal,
+            ...(enriquecido.laboratoriosBD && { timeoutMs: intento === 0 ? 300000 : 90000 }) }));
         cancelacion?.signal.throwIfAborted();
         try { decision = validarDecisionFase2(respuestaAgent); }
         catch (error: any) { errorDecision = error.message;
@@ -298,7 +303,7 @@ export const responderFase2 = async (req: AuthRequest, res: Response): Promise<v
             /\b(?:cansancio|fatiga)(?: generalizada| leve| al despertar| matinal| ocasional)*\s*[:(]?\s*\d+\s*(?:sobre|de|\/)\s*(?:10|3)\b\)?/gi,
             () => `cansancio (frecuencia: ${frecuencia})`));
         }
-        const desconocidos = contextoClinicoFase2(r).resultadosDesconocidos;
+        const desconocidos = contextoClinicoFase2(enriquecido).resultadosDesconocidos;
         if (desconocidos?.length) {
           // El estado de estas pruebas se presenta desde la respuesta estructurada.
           const temas = [

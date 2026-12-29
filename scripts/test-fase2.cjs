@@ -13,6 +13,7 @@ function load(file, deps = {}, env = {}, source = fs.readFileSync(path.join(root
   vm.runInNewContext(code, { module, exports: module.exports, Buffer, structuredClone, AbortSignal, AbortController, TextDecoder, TextEncoder, Date, setTimeout, clearTimeout, setInterval, clearInterval,
     console: { log() {}, warn() {}, info() {}, error() {} }, process: { env, cwd: () => root },
     require: id => { if (Object.hasOwn(deps, id)) return deps[id];
+      if (id.endsWith('/paraclinicos/laboratoriosInformes')) return {conLaboratorios: async (_, r) => r};
       if (id.endsWith('/config/sugerenciasPreliminares')) return load('src/config/sugerenciasPreliminares.ts', {}, env);
       if (id === './analisisConductaHC') return load('src/services/ai/analisisConductaHC.ts');
       if (id.endsWith('/hormonalFlow')) return load('src/services/ai/hormonalFlow.ts', { crypto: require('node:crypto') });
@@ -78,6 +79,7 @@ function harness(options = {}) {
     updateOne: async (q,update) => { if (matches(doc,q)) for(const key of Object.keys(update.$unset||{})) unsetPath(doc,key); },
   };
   const controller = load('src/controllers/paciente/fase2Controller.ts', {
+    '../../services/paraclinicos/laboratoriosInformes': { conLaboratorios: options.conLaboratorios || (async (_, r) => r) },
     crypto: require('node:crypto'), '../../models/Interrogatorio': model, '../../utils/errors': errors,
     '../../models/Cita': { findOne: () => ({ sort() { return this; }, lean: async () => null }) }, '../../utils/notificacionHelper': { crearNotificacionMedico: async () => {} },
     '../../utils/auditoriaHelper': { registrarAccion: async () => {} },

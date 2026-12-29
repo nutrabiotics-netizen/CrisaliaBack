@@ -410,7 +410,7 @@ export async function generarSintesis(
   // Serializar respuestas relevantes (solo scale_0_3 con valor > 0)
   const respuestasFiltradas = JSON.stringify(Object.fromEntries(Object.entries(respuestas)
     .filter(([k]) => !['s01_nombre', 's01_nacimiento', 's01_contacto_emergencia'].includes(k) &&
-      (/^s\d{2}_/.test(k) || k === 'examenes_paraclinicos' || k === 'aclaraciones_fase2'))));
+      (/^s\d{2}_/.test(k) || k === 'laboratoriosBD' || k === 'examenes_paraclinicos' || k === 'aclaraciones_fase2'))));
 
   const prompt = `Eres el orquestador de anamnesis de Crisal-IA. Genera la síntesis funcional completa (Sección 37) para este paciente.
 

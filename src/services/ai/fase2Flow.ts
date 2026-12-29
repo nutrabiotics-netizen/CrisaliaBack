@@ -147,9 +147,11 @@ export function presentarPreguntaFase2(q: PreguntaFase2): Record<string, any> {
     finRonda: false };
 }
 export function contextoClinicoFase2(r: Record<string, any>): Record<string, any> {
+  const pruebas: string[] = r.laboratoriosBD?.informes?.flatMap((doc: any) =>
+    doc.valores.map((v: any) => v.nombre)) || [];
   const desconocidos = [
-    ...(r.s29_nivel_vitamina_d === 'no_se' ? ['vitamina D'] : []),
-    ...([r.s31_perfil_lipidico].flat().includes('no_conozco') ? ['perfil lipídico'] : [])
+    ...(r.s29_nivel_vitamina_d === 'no_se' && !pruebas.some(n => /vitamina d\b/i.test(n)) ? ['vitamina D'] : []),
+    ...([r.s31_perfil_lipidico].flat().includes('no_conozco') && !pruebas.some(n => /colesterol|triglic[eé]ridos/i.test(n)) ? ['perfil lipídico'] : [])
   ];
   return { ...(desconocidos.length && { resultadosDesconocidos: desconocidos,
     interpretacion: 'Se desconoce el resultado. No se sabe si se tomó la prueba. No afirmar que está pendiente o no realizada.' }),
