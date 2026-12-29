@@ -320,10 +320,17 @@ export async function getRecordingPlaybackUrl(grabacionUrl: string): Promise<str
 }
 
 // La clave interna se selecciona solo en las listas autorizadas y nunca se entrega al cliente.
-export async function firmarAdjuntosFase2(docs: {archivoFase2Key?: string; urlArchivo?: string}[]) {
+export async function firmarAdjuntosFase2(docs: {archivoFase2Key?: string; urlArchivo?: string; nombre?: string}[]) {
   await Promise.all(docs.map(async d => {
     const key = d.archivoFase2Key;
     delete d.archivoFase2Key;
-    if (key) d.urlArchivo = await getDocumentUrl(key, 900);
+    if (!key) return;
+    if (!BUCKET) throw new Error('Bucket de documentos no configurado');
+    // Un navegador no agrega x-amz-checksum-mode al abrir un enlace o una imagen.
+    // El presigner incluye esa opción en la URL sin exigir cabeceras adicionales.
+    const command = new GetObjectCommand({ Bucket: BUCKET, Key: key });
+    d.urlArchivo = await getSignedUrl(s3Client, command, { expiresIn: 900 });
+    // Espacio estrecho de las capturas de macOS recibido como Latin-1 o Windows-1252.
+    if (d.nombre) d.nombre = d.nombre.replace(/\u00e2[\u0080\u20ac]\u00af|\u202f/g, ' ');
   }));
 }
