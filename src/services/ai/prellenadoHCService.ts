@@ -76,7 +76,9 @@ export async function generarPrellenadoHC(datos: Record<string, any>): Promise<R
   campos.diagnosticos = diagnosticos;
   const revisarRelacion = diagnosticos.length > 0 &&
     (!diagnosticos.some(d => d.relacionado === 'Principal') || diagnosticos.some(d => !d.relacionado));
-  if (revisar || sinCodigo.size || revisarRelacion) campos.revisionCie10 = { sinCodigo: [...sinCodigo], revisarRelacion };
+  if (diagnosticos.length > 0 || revisar || sinCodigo.size) {
+    campos.revisionCie10 = { sinCodigo: [...sinCodigo], revisarRelacion: revisar || revisarRelacion || diagnosticos.length > 0 };
+  }
   return campos;
 }
 
