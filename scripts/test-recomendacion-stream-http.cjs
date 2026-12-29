@@ -13,6 +13,7 @@ async function serverFor(agent){
   if(id==='../../types')return {UserRole:{MEDICO:'medico'}};
   if(id.includes('crisaliaAgentService'))return {recomendarMedicamentosConsulta:agent,INSTRUCCIONES_CONCENTRACION_RECOMENDACIONES:''};
   if(id.includes('catalogoClasificacionService'))return {cargarClasificadorProductos:async()=>classifier};
+  if(id.includes('laboratoriosSugeridos'))return {enriquecerLaboratorios:async result=>result};
   if(id.includes('bedrockTextService'))return {invokeBedrockText:async()=>JSON.stringify(final)};
   return {default:{}};
  },module,module.exports,{log(){},warn(){},error(){}});

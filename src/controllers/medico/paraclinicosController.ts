@@ -1,5 +1,9 @@
+import Interrogatorio from '../../models/Interrogatorio';
+import { obtenerResumenMedico, camposResumen } from '../../services/paraclinicos/generarResumenMedico';
 import { Response } from 'express';
 import mongoose from 'mongoose';
+import Cita from '../../models/Cita';
+import { firmarAdjuntosFase2 } from '../../utils/s3Documents';
 import Paraclinico from '../../models/Paraclinico';
 import { AuthRequest } from '../../middleware/auth';
 
@@ -15,11 +19,14 @@ export const obtenerParaclinicosPaciente = async (req: AuthRequest, res: Respons
       return;
     }
 
-    const docs = await Paraclinico.find({ pacienteId })
+    const autorizado = req.userId && await Cita.exists({ pacienteId, medicoId:req.userId,
+      estado: { $in:['confirmada','en_espera','en_consulta','completada'] } });
+    const docs = await Paraclinico.find({ pacienteId, ...(!autorizado && {estadoVerificacion:{$ne:'pendiente'}}) })
       .sort({ fecha: -1 })
-      .select('nombre tipo tipoDocumento fecha semaforo tendencia analisisIA valorFuncional revisadoPorMedico ocrEstado ocrValores notasPaciente tamañoBytes urlArchivo notasHistorial')
+      .select('nombre tipo tipoDocumento fecha semaforo tendencia analisisIA valorFuncional revisadoPorMedico ocrEstado ocrValores notasPaciente tamañoBytes urlArchivo notasHistorial estadoVerificacion +archivoFase2Key')
       .lean();
 
+    if (autorizado) await firmarAdjuntosFase2(docs);
     res.json({ success: true, data: docs });
   } catch (err: any) {
     console.error('[medico/paraclinicos] obtener:', err);
@@ -41,7 +48,7 @@ export const obtenerAnalisisEvolutivoPaciente = async (req: AuthRequest, res: Re
       return;
     }
 
-    const docs = await Paraclinico.find({ pacienteId })
+    const docs = await Paraclinico.find({ pacienteId, estadoVerificacion:{$ne:'pendiente'} })
       .sort({ fecha: 1 })
       .lean();
 
@@ -227,3 +234,28 @@ export const eliminarNotaParaclinico = async (req: AuthRequest, res: Response): 
     res.json({ success: true, data: { notasHistorial: (doc as any).notasHistorial } });
   } catch (err: any) { res.status(500).json({ mensaje: 'Error al eliminar nota.' }); }
 };
+
+// Un documento y una preconsulta del mismo paciente. No se modifica analisisIA ni la nota médica.
+export async function resumenParaclinicoMedico(req: AuthRequest, res: Response): Promise<void> {
+  const { id, entrevista } = req.params;
+  if (![id,entrevista].every(v=>mongoose.isValidObjectId(v))) {
+    res.status(400).json({mensaje:'Referencia inválida.'}); return;
+  }
+  try {
+    const doc = await Paraclinico.findOne({_id:id, estadoVerificacion:{$ne:'pendiente'},ocrEstado:'listo'})
+      .select(camposResumen).lean();
+    if (!doc || !req.userId || !await Cita.exists({pacienteId:doc.pacienteId, medicoId:req.userId,
+      estado:{$in:['confirmada','en_espera','en_consulta','completada']}})) {
+      res.status(404).json({mensaje:'Documento no disponible.'}); return;
+    }
+    const caso = await Interrogatorio.findOne({_id:entrevista,pacienteId:doc.pacienteId}).select('respuestas').lean();
+    const lectura = doc.lecturaFase2 || {valores:doc.ocrValores || []};
+    if (!caso || !lectura.valores.length) {
+      res.status(404).json({mensaje:'Sin lectura disponible.'}); return;
+    }
+    const texto = await obtenerResumenMedico(doc, String(id), String(entrevista), caso.respuestas || {});
+    res.json({data:{texto}});
+  } catch {
+    res.status(503).json({mensaje:'No se pudo generar el resumen del paraclínico.'});
+  }
+}

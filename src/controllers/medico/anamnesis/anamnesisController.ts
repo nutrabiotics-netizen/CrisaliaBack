@@ -20,6 +20,7 @@ import CompartirHistorial from '../../../models/CompartirHistorial';
 import { AppError, handleError } from '../../../utils/errors';
 import { registrarAccion } from '../../../utils/auditoriaHelper';
 import { filtrarEntradaHormonal, prepararAnalisisHormonal, type FaseHormonal } from '../../../services/ai/hormonalFlow';
+import { borradorHistoricoVigente, vistaTerapeutica } from '../../../services/ai/sugerenciasTerapeuticas';
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -44,6 +45,29 @@ async function verificarPacienteDelMedico(
 }
 
 // ─── Controladores ───────────────────────────────────────────────────────────
+
+export const obtenerSugerenciasTerapeuticas = async (req: AuthRequest, res: Response): Promise<void> => {
+  try {
+    const { interrogatorioId } = req.params;
+    const { citaId } = req.query;
+    if (!req.userId) throw new AppError('No autorizado.', 401);
+    if (!mongoose.isObjectIdOrHexString(interrogatorioId) ||
+        (citaId !== undefined && (typeof citaId !== 'string' || !mongoose.isObjectIdOrHexString(citaId)))) {
+      throw new AppError('Identificador inválido.', 400);
+    }
+    const doc = await Interrogatorio.findById(interrogatorioId)
+      .select('pacienteId tipo progreso estado fase2.estado fase2Reinicio.pendiente sugerenciasFase2').lean();
+    if (!doc) throw new AppError('Interrogatorio no encontrado.', 404);
+    const autorizado = citaId
+      ? await Cita.exists({ _id: citaId, medicoId: req.userId, pacienteId: doc.pacienteId })
+      : await verificarPacienteDelMedico(req.userId, String(doc.pacienteId));
+    if (!autorizado) throw new AppError('Sin acceso a esta preconsulta.', 403);
+    const vigente = doc.sugerenciasFase2?.fechaInterrogatorioHistorico ? borradorHistoricoVigente(doc)
+      : doc.estado === 'completado' && doc.fase2?.estado === 'confirmada' && !doc.fase2Reinicio?.pendiente;
+    res.set('Cache-Control', 'private, no-store');
+    res.json({ success: true, data: vistaTerapeutica(vigente ? doc.sugerenciasFase2 : undefined, citaId) });
+  } catch (err: any) { handleError(err, res); }
+};
 
 /** Recupera trabajos fallidos o permite generar el hormonal de entrevistas anteriores, siempre con autorización clínica. */
 export const reintentarAnalisisHormonal = async (req: AuthRequest, res: Response): Promise<void> => {
@@ -101,7 +125,7 @@ export const listarAnamnesisDelPaciente = async (
 
     const interrogatorios = await Interrogatorio.find({ pacienteId })
       .sort({ createdAt: -1 })
-      .select('_id tipo estado progreso analisisIA observacionesIA preguntasSugeridasMedico objetivos notasMedico notasHistorial respuestas historiaClinica alertaMedica revisadoPorMedico revisadoEn recomendacionAutomatica.llamadoAccion perfilRadar.generadoEn analisisHormonal.fase1.estado analisisHormonal.fase2.estado createdAt updatedAt')
+      .select('_id tipo estado progreso analisisIA observacionesIA preguntasSugeridasMedico sintesisCaso objetivos notasMedico notasHistorial respuestas historiaClinica alertaMedica revisadoPorMedico revisadoEn recomendacionAutomatica.llamadoAccion perfilRadar.generadoEn analisisHormonal.fase1.estado analisisHormonal.fase2.estado createdAt updatedAt')
       .lean();
 
     res.json({

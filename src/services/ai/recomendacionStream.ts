@@ -3,14 +3,42 @@ export type CategoriaRecomendacion = typeof CATEGORIAS_RECOMENDACION[number];
 export type ItemRecomendacion = Record<string, any>;
 export type ResultadoRecomendaciones = Record<CategoriaRecomendacion, ItemRecomendacion[]>;
 
-export function validarItemRecomendacion(categoria: CategoriaRecomendacion, value: unknown): value is ItemRecomendacion {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  const item = value as ItemRecomendacion;
+// Solo códigos y nombres del esquema. Nunca adjuntar texto clínico ni errores de JSON.parse.
+export class ErrorFormatoRecomendaciones extends Error {
+  constructor(
+    readonly codigoError: 'FORMATO_INVALIDO' | 'RESPUESTA_INCOMPLETA',
+    readonly etapa: string,
+    readonly categoria?: CategoriaRecomendacion,
+    readonly campo?: string,
+  ) { super('RECOMMENDATIONS_INVALID_STREAM'); }
+}
+
+function campoInvalido(categoria: CategoriaRecomendacion, item: ItemRecomendacion): string | undefined {
   const fields = categoria === 'habitos' ? ['categoria', 'recomendacion', 'razon']
     : categoria === 'laboratorios' ? ['nombre', 'tipo', 'indicacion', 'prioridad']
     : ['nombre', 'concentracion', 'unidadMedida', 'dosis', 'frecuencia', 'indicacion', 'componentes'];
-  return fields.every(key => typeof item[key] === 'string')
-    && !!(categoria === 'habitos' ? item.recomendacion : item.nombre).trim();
+  const titulo = categoria === 'habitos' ? 'recomendacion' : 'nombre';
+  return fields.find(key => typeof item[key] !== 'string' || (key === titulo && !item[key].trim()));
+}
+
+export function validarItemRecomendacion(categoria: CategoriaRecomendacion, value: unknown): value is ItemRecomendacion {
+  return !!value && typeof value === 'object' && !Array.isArray(value) && !campoInvalido(categoria, value);
+}
+
+// Solo para la segunda lectura de la respuesta terminada. No deducir pautas,
+// concentraciones ni unidades, ni completar textos clínicos o alertas ausentes.
+function normalizarPresentacion(categoria: CategoriaRecomendacion, item: ItemRecomendacion) {
+  if (categoria !== 'medicamentos' && categoria !== 'suplementos') return;
+  for (const key of ['concentracion', 'unidadMedida', 'dosis', 'frecuencia', 'componentes']) {
+    if (item[key] == null) item[key] = '';
+  }
+  if (typeof item.concentracion === 'number' && Number.isFinite(item.concentracion)
+    && item.concentracion >= 0 && item.concentracion <= Number.MAX_SAFE_INTEGER) {
+    item.concentracion = String(item.concentracion);
+  }
+  if (Array.isArray(item.componentes) && item.componentes.every((v: unknown) => typeof v === 'string')) {
+    item.componentes = item.componentes.join('\n');
+  }
 }
 
 /** Solo emite objetos cerrados de los cuatro arrays. Nunca interpreta JSON incompleto como un producto. */
@@ -22,9 +50,17 @@ export class LectorRecomendaciones {
   private seen = new Set<string>();
   private result: ResultadoRecomendaciones = { medicamentos: [], suplementos: [], habitos: [], laboratorios: [] };
 
-  constructor(private readonly onItem: (category: CategoriaRecomendacion, item: ItemRecomendacion) => void) {}
+  constructor(private readonly onItem: (category: CategoriaRecomendacion, item: ItemRecomendacion) => void,
+    private readonly lecturaFinal = false) {}
 
-  private fail(): never { throw new Error('RECOMMENDATIONS_INVALID_STREAM'); }
+  private fail(campo?: string): never {
+    throw new ErrorFormatoRecomendaciones('FORMATO_INVALIDO', this.state, this.category, campo);
+  }
+
+  private parse(end: number) {
+    try { return JSON.parse(this.text.slice(this.pos, end)); }
+    catch { this.fail(); }
+  }
 
   // Localiza un valor completo respetando strings, escapes, objetos y arrays anidados.
   private endOfValue(start: number): number | undefined {
@@ -61,7 +97,7 @@ export class LectorRecomendaciones {
         if (ch !== '"') this.fail();
         const end = this.endOfValue(this.pos);
         if (end === undefined) return;
-        const key = JSON.parse(this.text.slice(this.pos, end));
+        const key = this.parse(end);
         if (!CATEGORIAS_RECOMENDACION.includes(key) || this.seen.has(key)) this.fail();
         this.category = key; this.seen.add(key); this.pos = end; this.state = 'colon';
       } else if (this.state === 'colon') {
@@ -75,8 +111,10 @@ export class LectorRecomendaciones {
         if (ch !== '{') this.fail();
         const end = this.endOfValue(this.pos);
         if (end === undefined) return;
-        const item = JSON.parse(this.text.slice(this.pos, end));
-        if (!validarItemRecomendacion(this.category, item)) this.fail();
+        const item = this.parse(end);
+        if (this.lecturaFinal) normalizarPresentacion(this.category, item);
+        const campo = campoInvalido(this.category, item);
+        if (campo) this.fail(campo);
         this.result[this.category].push(item);
         this.pos = end; this.state = 'separator';
         this.onItem(this.category, item);
@@ -91,8 +129,17 @@ export class LectorRecomendaciones {
   }
 
   finish(): ResultadoRecomendaciones {
-    if (this.state !== 'done' || this.seen.size !== CATEGORIAS_RECOMENDACION.length) this.fail();
+    if (this.state !== 'done' || this.seen.size !== CATEGORIAS_RECOMENDACION.length) {
+      throw new ErrorFormatoRecomendaciones('RESPUESTA_INCOMPLETA', this.state, this.category);
+    }
     if (!/^(?:\s|```|<\/answer>)*$/.test(this.text.slice(this.pos))) this.fail();
     return this.result;
   }
+}
+
+/** Reutiliza el mismo lector para exigir las cuatro categorías únicas y un cierre válido. */
+export function leerRecomendacionesCompletas(texto: string): ResultadoRecomendaciones {
+  const lector = new LectorRecomendaciones(() => {}, true);
+  lector.push(texto);
+  return lector.finish();
 }

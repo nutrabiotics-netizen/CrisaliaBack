@@ -3,22 +3,26 @@ const assert=require('node:assert/strict');
 const {harness,seleccionar,informe,load,resetFlow}=require('./test-fase2.cjs');
 function fixture(extra={}) {
   const d=harness().doc;
+  d.resumenesFase2={estado:'pendiente',intentos:0,disponibleEn:new Date()};
+  d.sugerenciasFase2={estado:'completado',resultado:{},consultas:{cita:{estado:'completado'}}};
   d.fase1={confirmada:true,version:40,estado:'resumen',preguntaId:null,preguntas:[],turnos:[{id:'fase1-cache'}],historial:[{rol:'ia',texto:'Pregunta de fase 1'},{rol:'usuario',texto:'Respuesta original'}]};
   Object.assign(d.respuestas,{s01_edad:35,s01_ocupacion_ciuo:{codigo:'2512',nombre:'Desarrolladora'},s03_objetivo_a:'Mi objetivo',zonasDolor:['espalda'],
     causas:[{titulo:'Causa de fase 1'}],cierreFase1:{resumen:['Resumen original']},mensajeFinal:'Confirmado',
     s02_sintoma:3,s11_nivel_estres:8,s36_otro:2,examenes_paraclinicos:[{archivo:'Archivo anterior'}],aclaraciones_fase2:[{texto:'Aclaración anterior'}],relatoAlertaFase2:'Relato anterior'});
   d.fase2={version:12,estado:'confirmada',preguntaId:null,preguntas:[],ronda:3,respondidas:['s11_nivel_estres'],historial:[{rol:'usuario',texto:'Respuesta fase 2'}],turnos:[{id:'turno-viejo'}],decision:informe,progreso:100};
   Object.assign(d,{estado:'completado',progreso:100,analisisIA:'Informe anterior',historiaClinica:{motivo:'Anterior'},analisisFisiologicoIA:[{nombre:'Anterior'}],
-    recomendacionAutomatica:{llamadoAccion:'Anterior'},alertaMedica:{motivo:'Anterior'},objetivos:['Anterior'],observacionesIA:['Anterior'],preguntasSugeridasMedico:['¿Pregunta anterior?'],perfilRadar:{json:{anterior:true}}},extra);
+    recomendacionAutomatica:{llamadoAccion:'Anterior'},alertaMedica:{motivo:'Anterior'},objetivos:['Anterior'],observacionesIA:['Anterior'],sintesisCaso:{version:1},preguntasSugeridasMedico:['¿Pregunta anterior?'],perfilRadar:{json:{anterior:true}}},extra);
   return d;
 }
 test('reiniciar limpia fase 2 y devuelve a RDA y exámenes; fase 1 conserva respuestas, resumen, historial y versión',async()=>{
   const doc=fixture();const h=harness({doc});const r=await h.reset();assert.equal(r.statusCode,200);const d=h.doc;
   assert.deepEqual(d.fase1,doc.fase1);assert.equal(d.estado,'en_proceso');assert.equal(d.progreso,10);assert.equal(d.fase2Generacion,1);
-  for(const k of ['fase2','fase2Operacion','analisisIA','historiaClinica','analisisFisiologicoIA','recomendacionAutomatica','alertaMedica','objetivos','observacionesIA','preguntasSugeridasMedico','perfilRadar'])assert.equal(d[k],undefined,k);
+  for(const k of ['fase2','fase2Operacion','analisisIA','historiaClinica','analisisFisiologicoIA','recomendacionAutomatica','alertaMedica','objetivos','observacionesIA','preguntasSugeridasMedico','sintesisCaso','perfilRadar'])assert.equal(d[k],undefined,k);
   for(const k of ['s01_edad','s01_ocupacion_ciuo','s03_sintoma_principal','s03_objetivo_a','zonasDolor','causas','cierreFase1','mensajeFinal'])assert.deepEqual(d.respuestas[k],doc.respuestas[k],k);
   assert.deepEqual(d.respuestas.historialChat,doc.fase1.historial);
   for(const k of ['s02_sintoma','s11_nivel_estres','s36_otro','examenes_paraclinicos','aclaraciones_fase2','relatoAlertaFase2','rda_oposicion_donacion'])assert.equal(d.respuestas[k],undefined,k);
+  assert.equal(d.sugerenciasFase2,undefined);
+  assert.equal(d.resumenesFase2,undefined);
   assert.equal((await h.rda()).body.data.completo,false);assert.equal(h.agentCalls,0);
 });
 test('limpia solo oposición RDA de este intento en el borrador y permite guardar una respuesta nueva',async()=>{
@@ -45,7 +49,7 @@ test('solicitudes de una pestaña anterior no guardan preguntas, RDA ni OCR desp
   const h=harness({doc:fixture()});await h.reset();
   assert.equal((await h.send({accion:'preparar',generacion:0})).statusCode,409);
   assert.equal((await h.rda('POST',{questionId:'rda_oposicion_donacion',valorRespuesta:'si_escrita',generacion:0})).statusCode,409);
-  assert.equal((await h.ocr({generacion:0,paraclinicos:[{nombre:'Viejo',ocrValores:[{nombre:'Dato',valor:'1'}]}]})).statusCode,409);
+  assert.equal((await h.ocr({generacion:0,paraclinicoIds:['1'.repeat(24)]})).statusCode,409);
   assert.equal((await h.reset({generacion:0,requestId:'viejo'})).statusCode,409);assert.equal(h.agentCalls,0);assert.equal(h.doc.respuestas.rda_oposicion_donacion,undefined);
 });
 test('una preparación tardía no pisa el intento nuevo; el Agent recibe otra sesión al volver a empezar',async()=>{

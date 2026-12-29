@@ -2,7 +2,8 @@ import complementos from '../../data/clasificacion_catalogo_complementaria.json'
 import type { CategoriaRecomendacion, ItemRecomendacion, ResultadoRecomendaciones } from './recomendacionStream';
 
 export type CategoriaEntrega = CategoriaRecomendacion | 'pendientesClasificacion';
-export type ResultadoClasificado = ResultadoRecomendaciones & { pendientesClasificacion?: ItemRecomendacion[] };
+type ConValoracion = ResultadoRecomendaciones & { pendientesValoracion?: { nombre: string; tipo: 'medicamento' | 'suplemento'; motivo: string }[] };
+export type ResultadoClasificado = ConValoracion & { pendientesClasificacion?: ItemRecomendacion[] };
 export interface MaterialClasificable {
   codigo?: string;
   nombre?: string;
@@ -70,8 +71,9 @@ export function crearClasificadorProductos(materiales: MaterialClasificable[]) {
       ...(clasificacion.tipo === 'otro' ? { motivo: `El catálogo lo identifica como ${clasificacion.categoriaCatalogo.toLowerCase()}, fuera de medicamentos y suplementos.` } : {}),
     } } };
   }
-  function resultado(value: ResultadoRecomendaciones): ResultadoClasificado {
+  function resultado(value: ConValoracion): ResultadoClasificado {
     const result: ResultadoClasificado = { medicamentos: [], suplementos: [], habitos: value.habitos || [], laboratorios: value.laboratorios || [] };
+    if (value.pendientesValoracion?.length) result.pendientesValoracion = value.pendientesValoracion;
     for (const item of [...(value.medicamentos || []), ...(value.suplementos || [])]) {
       const classified = clasificar(item);
       if (classified.category === 'pendientesClasificacion') (result.pendientesClasificacion ||= []).push(classified.item);

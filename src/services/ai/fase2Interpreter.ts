@@ -32,6 +32,8 @@ export async function resumirInformeFase2(decision: unknown, respuestas: Record<
   runtime ??= new BedrockRuntimeClient({ region: (process.env.BEDROCK_TEXT_REGION || process.env.BEDROCK_VISION_REGION || process.env.AWS_REGION || 'us-east-1').trim() });
   const response = await runtime.send(new ConverseCommand({ modelId: (process.env.BEDROCK_TEXT_BIENVENIDA || 'global.anthropic.claude-sonnet-4-6').trim(),
     system: [{ text: `Redacta para el paciente un resumen claro y empático de su entrevista y del informe del Agent.
+s11_nivel_estres se expresa literalmente como X/10. Nunca apliques la escala 0-3 ni califiques 3/10 como alto, crítico o máximo. Los IDs en sintomasNunca significan nunca. Prioriza s04_parentescos para la relación familiar. No lo sé, no_sabe y desconocido son incertidumbre, nunca negación ni prueba de que un examen no se realizó. No extrapoles respuestas a otros análisis. Omite referencias a archivos provisionales y promesas de revisión de adjuntos.
+s14_c_cansancio es frecuencia de 0 a 3 (1 ocasional), no intensidad ni horario. No cambies escalas ni inventes en qué momento ocurre. Si hay resultadosDesconocidos, la aplicación mostrará esos datos por separado. Omítelos. No hagas afirmaciones sobre si se realizaron pruebas ni anticipes qué solicitará el médico.
 Devuelve SOLO JSON {"resumen":["...", "..."]}, de 3 a 7 puntos breves. Usa detalles reales de respuestas sin repetir datos.
 Las respuestas declaradas son la fuente de verdad. Las disfunciones del informe son hipótesis para valoración médica, nunca diagnósticos confirmados.
 No inventes síntomas, hábitos actuales, causas, antecedentes, dosis, reacciones, efectos ni tratamientos. No infieras diagnósticos por medicamentos.

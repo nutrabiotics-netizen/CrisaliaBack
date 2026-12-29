@@ -61,6 +61,14 @@ export interface AgentDecisionEntrevistar {
   banderas_rojas: string[];
 }
 
+export interface SintesisCaso {
+  version: 1;
+  titulo: string;
+  resumen: string;
+  etiquetas: { tipo: string; valor: string }[];
+  gruposPreguntas: { titulo: string; descripcion: string; preguntas: string[] }[];
+}
+
 export interface AgentDecisionGenerarS37 {
   accion: 'generar_s37';
   progreso: number;
@@ -80,6 +88,7 @@ export interface AgentDecisionGenerarS37 {
   orden_abordaje: string[];
   banderas_rojas: string[];
   nota_medico: string;
+  sintesisCaso?: SintesisCaso;
   preguntas_medico: string[];
 }
 
@@ -299,5 +308,9 @@ export async function invokeAnamnesisAgent(
   console.log('[AnamnesisAgent] parsed keys:', Object.keys(parsed));
   console.log('[AnamnesisAgent] id_pregunta raw:', parsed.id_pregunta);
 
+  // También conservar la lista en los consumidores directos del orquestador.
+  if (parsed.accion === 'generar_s37' && !parsed.preguntas_medico && Array.isArray(parsed.sintesisCaso?.gruposPreguntas)) {
+    parsed.preguntas_medico = parsed.sintesisCaso.gruposPreguntas.flatMap((g: any) => g?.preguntas);
+  }
   return parsed as AgentDecision;
 }

@@ -5,6 +5,8 @@ import rateLimit from "express-rate-limit";
 import dotenv from "dotenv";
 import { connectDB } from "./config/database";
 import { iniciarAnalisisHormonalJob } from './services/jobs/analisisHormonalJob';
+import { iniciarResumenesFase2Job } from './services/jobs/resumenesFase2Job';
+import { iniciarSugerenciasFase2Job } from './services/jobs/sugerenciasFase2Job';
 
 // En producción se usa el spec pre-generado en build time (compatible con Vercel serverless).
 // En desarrollo se genera dinámicamente desde los JSDoc.
@@ -98,7 +100,13 @@ const limiterAuth = rateLimit({
 app.use("/api/auth/", limiterAuth);
 
 // Conexión a la base de datos
-void connectDB().then(() => { if (!process.env.VERCEL) iniciarAnalisisHormonalJob(); });
+void connectDB().then(() => {
+  if (!process.env.VERCEL) {
+    iniciarAnalisisHormonalJob();
+    iniciarSugerenciasFase2Job();
+    iniciarResumenesFase2Job();
+  }
+});
 
 // Importar modelos para asegurar que estén registrados antes de usar populate
 import "./models/User";

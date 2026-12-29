@@ -1,7 +1,8 @@
+import { ordenarLineas } from './filasLaboratorio';
 import OpenAI from 'openai';
 import { TextractClient, AnalyzeDocumentCommand } from '@aws-sdk/client-textract';
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const pdfParse: (buffer: Buffer) => Promise<{ text: string }> = require('pdf-parse');
+const pdfParse: (buffer: Uint8Array) => Promise<{ text: string }> = require('pdf-parse');
 
 const STRUCTURE_MODEL = process.env.OPENAI_PARACLINICO_MODEL || 'gpt-4o-mini';
 const MIN_DIGITAL_TEXT = 100; // chars mínimos de texto útil para considerar PDF digital
@@ -125,13 +126,18 @@ async function estructurarConOpenAI(texto: string): Promise<ParaclinicoOcrValor[
 
 // ─── Estrategias OCR ──────────────────────────────────────────────────────────
 
-async function extraerTextoTextract(buffer: Buffer): Promise<string> {
+async function extraerTextoTextract(buffer: Buffer, ordenar=false): Promise<string> {
   const command = new AnalyzeDocumentCommand({
     Document: { Bytes: buffer },
     FeatureTypes: ['TABLES', 'FORMS'],
   });
   const response = await textractClient.send(command);
   const blocks = response.Blocks ?? [];
+  if (ordenar) return ordenarLineas(blocks.flatMap(b=>{
+    const box=b.Geometry?.BoundingBox;
+    if (b.BlockType!=='LINE'|| !b.Text || box?.Left==null || box.Top==null || box.Height==null) return [];
+    return [{text:b.Text,Left:box.Left,Top:box.Top,Height:box.Height,page:b.Page}];
+  }));
   return blocks
     .filter((b) => b.BlockType === 'LINE' && b.Text)
     .map((b) => b.Text!)
@@ -139,7 +145,8 @@ async function extraerTextoTextract(buffer: Buffer): Promise<string> {
 }
 
 async function procesarPdfDigital(buffer: Buffer): Promise<ParaclinicoOcrOutcome> {
-  const data = await pdfParse(buffer);
+  // pdf.js necesita una vista sin desplazamiento dentro del pool de Node.
+  const data = await pdfParse(new Uint8Array(buffer));
   const texto = data.text?.trim() ?? '';
   const textoUtil = limpiarTextoRuido(texto);
   if (textoUtil.length < MIN_DIGITAL_TEXT) return procesarConTextract(buffer);
@@ -192,4 +199,14 @@ export async function extraerParaclinicoOcr(
     console.error('[paraclinicoOcrService]', msg);
     return { ocrEstado: 'error', ocrError: msg || 'Error al procesar el documento' };
   }
+}
+// En preconsulta el cotejo precede al análisis. No recortar páginas ni valores.
+export async function leerInformeFase2(buffer: Buffer, tipo: 'pdf' | 'imagen') {
+  if (tipo === 'pdf') {
+    // pdf.js necesita una vista sin desplazamiento dentro del pool de Node.
+    const data = await pdfParse(new Uint8Array(buffer));
+    if (data.text.trim().length >= MIN_DIGITAL_TEXT)
+      return { texto:data.text.trim(), metodo:'pdf-texto' as const };
+  }
+  return {texto:await extraerTextoTextract(buffer,true), metodo:'vision' as const};
 }

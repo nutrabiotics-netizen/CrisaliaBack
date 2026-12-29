@@ -10,7 +10,7 @@ const tipos = load('src/types/index.ts');
 const env = { JWT_SECRET: 'solo-para-pruebas-locales-de-ocr' };
 const auth = load('src/middleware/auth.ts', { jsonwebtoken: jwt, '../types': tipos }, env);
 const limite = 2 * 1024 * 1024;
-const json = JSON.stringify({
+const adulterado = JSON.stringify({
   paraclinicos: Array.from({ length: 20 }, (_, i) => ({
     nombre: 'examen-' + i + '.pdf',
     ocrValores: Array.from({ length: 40 }, (_, j) => ({
@@ -18,6 +18,15 @@ const json = JSON.stringify({
       referencia: 'Intervalo de referencia del laboratorio',
     })),
   })),
+});
+
+const json = JSON.stringify({paraclinicoIds:Array.from({length:20},(_,i)=>String(i+1).padStart(24,'0'))}).padEnd(110*1024);
+
+test('rechaza valores del navegador e informes ajenos sin modificar el interrogatorio', async t => {
+  const {h,enviar}=await servidor(t);
+  assert.equal((await enviar(adulterado)).status,400);
+  assert.equal((await enviar(JSON.stringify({paraclinicoIds:['f'.repeat(24)]}))).status,409);
+  assert.equal(h.doc.respuestas.examenes_paraclinicos,undefined);
 });
 
 async function servidor(t) {

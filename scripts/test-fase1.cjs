@@ -578,6 +578,7 @@ test('las rutas de lectura devuelven el estado para reanudar y la versión neces
   const h = harness({ interpret: accepted }); await complete(h);
   const doc = { ...h.doc, pacienteId: { toString: () => 'synthetic-patient' } };
   const controller = load('src/controllers/paciente/interrogatorio/interrogatorioController.ts', {
+      '../../../models/Paraclinico': {},
     '../../../services/paciente/interrogatorio/interrogatorioService': { obtenerInterrogatoriosPaciente: async () => [doc], obtenerInterrogatorioPorId: async () => doc },
     '../../../utils/auditoriaHelper': {}, '../../../models/Interrogatorio': {}, '../../../models/Cita': {}, '../../../models/Paciente': {},
     '../../../utils/notificacionHelper': {}, '../../../services/ai/AIService': {}, '../../../services/ai/anamnesisOrchestratorService': {},
@@ -1024,6 +1025,7 @@ test('entrevistas abiertas reciben las opciones nuevas al reanudar y listar, sin
   assert.equal(guardado.statusCode, 200);
   assert.equal(retomada.doc.respuestas.s01_enfermedades_familia.familiares[0].familiar.id, 'madre');
   const controller = load('src/controllers/paciente/interrogatorio/interrogatorioController.ts', {
+      '../../../models/Paraclinico': {},
     '../../../services/paciente/interrogatorio/interrogatorioService': { obtenerInterrogatoriosPaciente: async () => [doc] },
     '../../../utils/auditoriaHelper': {}, '../../../models/Interrogatorio': {}, '../../../models/Cita': {}, '../../../models/Paciente': {},
     '../../../utils/notificacionHelper': {}, '../../../services/ai/AIService': {},

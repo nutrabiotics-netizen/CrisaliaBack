@@ -218,3 +218,58 @@ test('la salida breve no recorta la síntesis S37 ni evita corregir un informe s
       'banderas_rojas', 'orden_abordaje', 'nota_medico']) assert.ok(inputText.includes(campo), campo);
   }
 });
+
+const tarjeta = {
+  version: 1, titulo: 'Motivo de prueba', resumen: 'Descripción de prueba.',
+  etiquetas: [{ tipo: 'duracion', valor: '2 días' }],
+  gruposPreguntas: [
+    { titulo: 'Inicio', descripcion: 'Circunstancias', preguntas: ['¿Cómo apareció?'] },
+    { titulo: 'Rutina', descripcion: 'Actividad diaria', preguntas: ['¿Cómo afecta tu rutina?', '¿Cómo apareció?'] },
+  ],
+};
+
+test('S37 guarda la tarjeta y deriva las preguntas en una sola invocación', async () => {
+  const agente = orquestador({ ...informe, preguntas_medico: undefined, sintesisCaso: tarjeta });
+  const h = harness({ agent: agente.agent });
+  await h.send();
+  assert.equal(agente.llamadas.length, 1);
+  assert.match(agente.llamadas[0].inputText, /sintesisCaso.*gruposPreguntas/);
+  const esperada = structuredClone(tarjeta);
+  esperada.gruposPreguntas[1].preguntas.pop();
+  assert.deepEqual(h.doc.sintesisCaso, esperada);
+  assert.deepEqual(h.doc.preguntasSugeridasMedico, ['¿Cómo apareció?', '¿Cómo afecta tu rutina?']);
+  await h.send({accion:'confirmar', mensajeUsuario:'Sí'});
+  assert.deepEqual(h.doc.sintesisCaso, esperada);
+  assert.equal(agente.llamadas.length, 1);
+});
+
+test('Una aclaración invalida la tarjeta y la regeneración antigua no la recupera', async () => {
+  const h = harness({ decisions: [{...informe, sintesisCaso: tarjeta}, informe] });
+  await h.send();
+  assert.ok(h.doc.sintesisCaso);
+  await h.send({accion:'aclarar',mensajeUsuario:'Comenzó ayer'});
+  assert.equal(h.doc.sintesisCaso, undefined);
+  await h.send({accion:'continuar'});
+  assert.equal(h.doc.sintesisCaso, undefined);
+  assert.deepEqual(h.doc.preguntasSugeridasMedico, informe.preguntas_medico);
+});
+
+test('S37 descarta tarjetas inválidas y mantiene las preguntas válidas', () => {
+  for (const cambio of [{version:2}, {titulo:''}, {resumen:'x'.repeat(601)}, {etiquetas:[null]},
+    {etiquetas:Array(6).fill(tarjeta.etiquetas[0])}, {gruposPreguntas:[]}, {gruposPreguntas:[null]}]) {
+    const resultado = flow.validarDecisionFase2({...informe, sintesisCaso:{...tarjeta,...cambio}});
+    assert.equal(resultado.sintesisCaso, undefined);
+    assert.deepEqual(structuredClone(resultado.preguntas_medico), informe.preguntas_medico);
+  }
+  assert.throws(() => flow.validarDecisionFase2({...informe, preguntas_medico:undefined,
+    sintesisCaso:{...tarjeta, gruposPreguntas:[{...tarjeta.gruposPreguntas[0], preguntas:Array(9).fill('¿Qué pasó?')}]}}), /preguntas_medico/);
+});
+
+test('Una descripción de 161 caracteres conserva el grupo completo sin truncar la tarjeta', () => {
+  const sintesisCaso = structuredClone(tarjeta);
+  sintesisCaso.gruposPreguntas[0].descripcion = 'a'.repeat(161);
+  const resultado = flow.validarDecisionFase2({...informe, preguntas_medico: undefined, sintesisCaso});
+  assert.equal(resultado.sintesisCaso.gruposPreguntas[0].descripcion, sintesisCaso.gruposPreguntas[0].descripcion);
+  sintesisCaso.gruposPreguntas[0].descripcion = 'a'.repeat(241);
+  assert.equal(flow.validarDecisionFase2({...informe, sintesisCaso}).sintesisCaso, undefined);
+});

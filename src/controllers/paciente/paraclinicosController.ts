@@ -1,10 +1,14 @@
 import { Response } from 'express';
 import Paraclinico from '../../models/Paraclinico';
 import Paciente from '../../models/Paciente';
+import Interrogatorio from '../../models/Interrogatorio';
 import Cita from '../../models/Cita';
 import { AuthRequest } from '../../middleware/auth';
-import { buildParaclinicoKey, uploadBinaryAndGetPublicUrl } from '../../utils/s3Documents';
-import { extraerParaclinicoOcr } from '../../services/paraclinicos/paraclinicoOcrService';
+import { uploadBinary, firmarAdjuntosFase2, buildParaclinicoKey, uploadBinaryAndGetPublicUrl } from '../../utils/s3Documents';
+import { createHash } from 'crypto';
+import { emitirOrientacion } from '../../services/paraclinicos/orientacionFase2';
+import { prepararInforme, analizarLaboratorio, RevisionNecesaria } from '../../services/paraclinicos/laboratorioFase2';
+import { extraerParaclinicoOcr, leerInformeFase2 } from '../../services/paraclinicos/paraclinicoOcrService';
 import { crearNotificacionMedico } from '../../utils/notificacionHelper';
 
 async function resolverMedicoPaciente(pacienteId: string): Promise<string | null> {
@@ -28,7 +32,8 @@ export const obtenerParaclinicos = async (req: AuthRequest, res: Response): Prom
       return;
     }
 
-    const paraclinicos = await Paraclinico.find({ pacienteId }).sort({ fecha: -1 });
+    const paraclinicos = await Paraclinico.find({ pacienteId }).sort({ fecha: -1 }).select('+archivoFase2Key').lean();
+    await firmarAdjuntosFase2(paraclinicos);
     res.json(paraclinicos);
   } catch (error) {
     console.error('Error al obtener paraclínicos:', error);
@@ -119,7 +124,7 @@ export const subirParaclinicoArchivo = async (req: AuthRequest, res: Response): 
       return;
     }
 
-    const paciente = await Paciente.findById(pacienteId).select('numeroDocumento').lean();
+    const paciente = await Paciente.findById(pacienteId).select('numeroDocumento nombre apellido sexoBiologico').lean();
     const numeroDoc = paciente?.numeroDocumento || pacienteId;
 
     const notasPaciente =
@@ -131,6 +136,95 @@ export const subirParaclinicoArchivo = async (req: AuthRequest, res: Response): 
       typeof req.body?.nombreDocumento === 'string' && req.body.nombreDocumento.trim()
         ? req.body.nombreDocumento.trim()
         : file.originalname || 'documento';
+
+    if (req.body?.fase2 === 'true') {
+      if (!paciente) { res.status(404).json({mensaje:'Perfil no disponible.'}); return; }
+      try {
+        const entrevista = req.body.interrogatorioId;
+        const generacion = Number(req.body.generacion ?? 0);
+        if (typeof entrevista !== 'string' || !/^[a-f0-9]{24}$/i.test(entrevista) || !Number.isSafeInteger(generacion)) {
+          res.status(400).json({mensaje:'Reabre la entrevista para adjuntar archivos.'}); return;
+        }
+        const actual = await Interrogatorio.findOne({_id:entrevista,pacienteId,estado:{$ne:'completado'}})
+          .select('fase2Generacion fase2Reinicio').lean();
+        if (!actual || actual.fase2Reinicio?.pendiente || (actual.fase2Generacion ?? 0) !== generacion) {
+          res.status(409).json({mensaje:'Reabre la entrevista para adjuntar archivos.'}); return;
+        }
+        const externo = req.body.deOtraPersona === 'true';
+        const hash = createHash('sha256').update(file.buffer).digest('hex');
+        // Un adjunto expresamente externo nunca reutiliza una lectura clínica.
+        const fase2Hash = externo ? 'externo-' + hash : hash;
+        const filtro = { pacienteId, fase2Hash };
+        let doc = await Paraclinico.findOne(filtro).select('+lecturaFase2');
+        let ocr: Awaited<ReturnType<typeof leerInformeFase2>> | undefined;
+        let informe: ReturnType<typeof prepararInforme> | undefined;
+        if (!externo) {
+          try {
+            ocr = await leerInformeFase2(file.buffer, tipo);
+            informe = prepararInforme(ocr.texto, paciente);
+          } catch (error) {
+            // Si el OCR falla o los datos discrepan, conservar únicamente el adjunto.
+            if (!(error instanceof RevisionNecesaria)) console.warn('[Fase2] Archivo sin lectura automática');
+          }
+        }
+        if (!doc) {
+          const key = buildParaclinicoKey(String(pacienteId), fase2Hash, mime);
+          const base = { ...filtro, tipo, tamañoBytes:file.size, notasPaciente, interrogatoriosFase2:[entrevista], ocrEstado:'omitido' };
+          if (informe?.verificado && ocr) {
+            const urlArchivo = await uploadBinaryAndGetPublicUrl(file.buffer, key, mime);
+            doc = await Paraclinico.create({ ...base, nombre:nombreMostrado, urlArchivo,
+              estadoVerificacion:'verificado', ocrTextoPlano:ocr.texto, ocrMetodo:ocr.metodo });
+          } else {
+            await uploadBinary(file.buffer,key,mime,true);
+            doc = await Paraclinico.create({ ...base, nombre: (externo ? 'Referencia externa · ' : 'Por verificar · ') + nombreMostrado,
+              estadoVerificacion:'pendiente', archivoFase2Key:key });
+          }
+        } else {
+          await Paraclinico.updateOne({_id:doc._id,pacienteId},{$addToSet:{interrogatoriosFase2:entrevista}});
+        }
+        if (!informe?.verificado || doc.estadoVerificacion === 'pendiente') {
+          let orientacion: string | undefined;
+          if (informe && !informe.verificado) {
+            try {
+              const lectura = await analizarLaboratorio(informe.contenido);
+              if (lectura.temas?.length) orientacion = emitirOrientacion(String(pacienteId),entrevista,generacion,lectura.temas);
+            } catch { console.warn('[Fase2] Adjunto guardado sin temas provisionales'); }
+          }
+          res.status(201).json({adjuntoId:doc._id,orientacion,estado:'pendiente'});
+          return;
+        }
+        const contenido = informe.contenido;
+        const avisar = async (urgente:boolean) => {
+          const cita = await Cita.findOne({ pacienteId, estado: { $in:['confirmada','en_espera','en_consulta','completada'] } })
+            .sort({createdAt:-1}).select('medicoId').lean();
+          if (cita?.medicoId) await crearNotificacionMedico({
+            medicoId:String(cita.medicoId), pacienteId:String(pacienteId),
+            tipo:urgente?'alerta_medica':'resultados_cargados', categoria:'laboratorios_resultados',
+            titulo:urgente?'Posible valor crítico pendiente de verificación':'Resultados de laboratorio cargados',
+            cuerpo:urgente?'Revisa de inmediato el informe en la plataforma.':'Hay un nuevo informe pendiente de revisión.',
+            requiereAccion:true, accionUrl:'/medico/pacientes?pacienteId='+pacienteId+'&modal=laboratorios'
+          });
+        };
+        if (!doc.lecturaFase2) {
+          const bandera = /\b(?:valor|resultado|alerta)\s+cr[ií]tic[oa]\b/i.test(contenido);
+          if (bandera) void avisar(true).catch(()=>console.warn('Aviso de laboratorio pendiente'));
+          const lectura = await analizarLaboratorio(contenido);
+          lectura.posibleCritico ||= bandera;
+          doc.lecturaFase2 = lectura;
+          doc.ocrValores = lectura.valores;
+          doc.tipoDocumento = lectura.tipoDocumento;
+          doc.ocrEstado = 'listo';
+          await doc.save();
+          if (!bandera) void avisar(lectura.posibleCritico).catch(()=>console.warn('Aviso de laboratorio pendiente'));
+        }
+        res.status(201).json({_id:doc._id, posibleCritico:doc.lecturaFase2.posibleCritico});
+      } catch (error) {
+        const revision = error instanceof RevisionNecesaria;
+        res.status(revision?422:503).json({mensaje:revision?error.message:
+          'No se pudo completar la lectura del informe. Vuelve a intentarlo. No se ha incorporado al interrogatorio.'});
+      }
+      return;
+    }
 
     const key = buildParaclinicoKey(numeroDoc, file.originalname || 'documento', mime);
     let urlArchivo: string;
@@ -230,7 +324,7 @@ export const obtenerAnalisisEvolutivo = async (req: AuthRequest, res: Response):
     }
 
     // Cargar todos los paraclínicos cronológicamente
-    const docs = await Paraclinico.find({ pacienteId }).sort({ fecha: 1 }).lean();
+    const docs = await Paraclinico.find({ pacienteId, estadoVerificacion: { $ne: 'pendiente' } }).sort({ fecha: 1 }).lean();
 
     if (docs.length === 0) {
       res.json({

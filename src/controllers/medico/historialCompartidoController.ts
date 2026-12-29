@@ -34,7 +34,7 @@ export const obtenerHistorialCompartido = async (req: AuthRequest, res: Response
           .then(d => { resultado.formulas_medicas = d; }),
 
       secciones.includes('paraclinicos') &&
-        Paraclinico.find({ pacienteId }).sort({ fecha: -1 }).lean()
+        Paraclinico.find({ pacienteId, estadoVerificacion:{$ne:'pendiente'} }).sort({ fecha: -1 }).lean()
           .then(d => { resultado.paraclinicos = d; }),
 
       secciones.includes('interrogatorio') &&

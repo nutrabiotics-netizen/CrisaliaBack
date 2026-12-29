@@ -3,6 +3,7 @@ import { authenticate, authorize } from '../../../middleware/auth';
 import { UserRole } from '../../../types';
 import {
   obtenerParaclinicosPaciente,
+  resumenParaclinicoMedico,
   obtenerAnalisisEvolutivoPaciente,
   actualizarSemaforoParaclinico,
   marcarParaclinicoRevisado,
@@ -13,6 +14,8 @@ import {
 } from '../../../controllers/medico/paraclinicosController';
 
 const router = Router();
+
+router.post('/:id/resumen/:entrevista', authenticate, authorize(UserRole.MEDICO), resumenParaclinicoMedico);
 
 // GET /api/medico/paraclinicos/:pacienteId — listar paraclínicos del paciente
 router.get(

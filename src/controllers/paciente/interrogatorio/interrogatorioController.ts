@@ -2,6 +2,7 @@ import { Response } from 'express';
 import { AuthRequest } from '../../../middleware/auth';
 import interrogatorioService from '../../../services/paciente/interrogatorio/interrogatorioService';
 import { registrarAccion } from '../../../utils/auditoriaHelper';
+import Paraclinico from '../../../models/Paraclinico';
 import Interrogatorio from '../../../models/Interrogatorio';
 import { AIService } from '../../../services/ai/AIService';
 import { calcularProgresoFase1, actualizarParentescosFamiliares, type PreguntaFase1 } from '../../../services/ai/fase1Flow';
@@ -403,24 +404,42 @@ export const generarAnalisisIA = async (req: AuthRequest, res: Response): Promis
 // el interrogatorio. Fire-and-forget desde el frontend.
 /**
  * POST /paciente/interrogatorio/:interrogatorioId/paraclinicos-ocr
- * Recibe los ocrValores de los paraclinicos subidos y los guarda en
- * interrogatorio.respuestas.examenes_paraclinicos para que el Agent los use.
+ * Vincula exclusivamente lecturas cotejadas en el servidor.
  */
 export const agregarParaclinicosOcr = async (req: AuthRequest, res: Response): Promise<void> => {
   try {
     const pacienteId = req.userId!;
     const { interrogatorioId } = req.params;
-    const { paraclinicos, reemplazarPreparacion } = (req.body ?? {}) as {
-      reemplazarPreparacion?: boolean;
-      paraclinicos: Array<{ nombre: string; ocrValores: Array<{ nombre: string; valor: string; unidad?: string; referencia?: string }> }>;
-    };
-
-    if (!Array.isArray(paraclinicos) || paraclinicos.length === 0 || paraclinicos.length > 30 || paraclinicos.some(p =>
-      !p || typeof p.nombre !== 'string' || !p.nombre.trim() || p.nombre.length > 255 || !Array.isArray(p.ocrValores) || p.ocrValores.length > 1000 ||
-      p.ocrValores.some(v => !v || typeof v.nombre !== 'string' || v.nombre.length > 255 || !['string', 'number'].includes(typeof v.valor)))) {
-      res.status(400).json({ success: false, message: 'No pudimos leer los resultados de uno o más exámenes. Revisa los archivos seleccionados.' });
+    const { paraclinicoIds, orientaciones = [], reemplazarPreparacion } = req.body ?? {};
+    if (!Array.isArray(paraclinicoIds) || !Array.isArray(orientaciones) ||
+        !(paraclinicoIds.length + orientaciones.length) || paraclinicoIds.length + orientaciones.length > 20 ||
+        orientaciones.some(t=>typeof t!=='string'||t.length>1024) ||
+        paraclinicoIds.some(id=>typeof id!=='string'|| !/^[0-9a-f]{24}$/.test(id)) || req.body.paraclinicos !== undefined) {
+      res.status(400).json({success:false,message:'Selecciona informes procesados por la plataforma.'});
       return;
     }
+    let temas:string[]=[];
+    if (orientaciones.length) {
+      const {recuperarOrientacion}=await import('../../../services/paraclinicos/orientacionFase2');
+      try {
+        temas=orientaciones.flatMap(t=>recuperarOrientacion(String(pacienteId),String(interrogatorioId),Number(req.body.generacion??0),t));
+      } catch {
+        res.status(409).json({success:false,message:'La lectura provisional venció o no corresponde a la entrevista. Vuelve a adjuntar el informe.'});
+        return;
+      }
+    }
+    const ids = [...new Set<string>(paraclinicoIds)];
+    const docs = await Paraclinico.find({ pacienteId, _id: { $in:ids }, ocrEstado:'listo', lecturaFase2:{$exists:true} })
+      .select('_id +lecturaFase2').lean();
+    const porId = new Map(docs.map(doc=>[String(doc._id),doc.lecturaFase2]));
+    if (ids.some(id=>!porId.get(id))) {
+      res.status(409).json({success:false,message:'Uno o más informes no están disponibles para esta entrevista.'});
+      return;
+    }
+    const examenesOcr = ids.map(id=>{
+      const lectura = porId.get(id)!;
+      return {archivo:id, paraclinicoId:id, ...lectura};
+    });
 
     for (let intento = 0; intento < 3; intento++) {
       const interrogatorio = await Interrogatorio.findOne({ _id: interrogatorioId, pacienteId }).lean();
@@ -437,33 +456,30 @@ export const agregarParaclinicosOcr = async (req: AuthRequest, res: Response): P
       if (interrogatorio.estado === 'completado' || (!interrogatorio.fase2?.examenesPendientes && ['resumen', 'confirmada', 'alerta'].includes(interrogatorio.fase2?.estado || ''))) {
         res.status(409).json({ success: false, message: 'La entrevista ya tiene un informe. No se pueden añadir resultados sin una nueva valoración.' }); return;
       }
-      // Guardar por archivo: cada entrada tiene nombre del archivo + sus valores OCR
-      const examenesOcr = paraclinicos
-        .map(p => ({
-          archivo: p.nombre,
-          valores: (p.ocrValores || []).filter(v => v.nombre || v.valor),
-        }))
-        .filter(p => p.valores.length > 0);
-      if (!examenesOcr.length) { res.status(400).json({ success: false, message: 'No hay resultados que guardar.' }); return; }
-
-      // Merge con los archivos ya guardados (evita pisar subidas anteriores)
-      const previos: typeof examenesOcr = interrogatorio.respuestas?.examenes_paraclinicos || [];
-      const archivosNuevos = new Set(examenesOcr.map(e => e.archivo));
-      const merged = [...previos.filter((p: any) => !archivosNuevos.has(p.archivo)), ...examenesOcr];
-      const campos: Record<string, any> = { 'respuestas.examenes_paraclinicos': merged };
+      // No confundir informes homónimos. Un reintento conserva posición y versión.
+      const previos = interrogatorio.respuestas?.examenes_paraclinicos || [];
+      const merged = [...previos, ...examenesOcr.filter(e =>
+        !previos.some((p:{paraclinicoId?:string})=>p.paraclinicoId===e.paraclinicoId))];
+      if (JSON.stringify(merged).length > 1500000) {
+        res.status(413).json({success:false,message:'Los resultados superan la capacidad de la entrevista. Selecciona menos informes.'});
+        return;
+      }
+      const campos: Record<string, any> = merged.length ? { 'respuestas.examenes_paraclinicos': merged } : {};
+      const anteriores:string[]=interrogatorio.fase2?.temasProvisionales || [];
+      const temasProvisionales=[...new Set([...anteriores,...temas])];
       const eliminar: Record<string, 1> = {};
       const prepararConResultados = reemplazarPreparacion === true && !interrogatorio.fase2 && interrogatorio.fase1?.confirmada;
-      if ((interrogatorio.fase2?.examenesPendientes || preparacionActiva || prepararConResultados) && JSON.stringify(previos) !== JSON.stringify(merged)) {
+      if ((interrogatorio.fase2?.examenesPendientes || preparacionActiva || prepararConResultados) && (temasProvisionales.length !== anteriores.length || JSON.stringify(previos) !== JSON.stringify(merged))) {
         // La primera decisión anticipada ya no tiene todo el contexto: el Agent debe revisarla.
         const inicial = interrogatorio.fase2 || { version: 0, estado: 'decidiendo' as const, ronda: 0,
           preguntas: [], preguntaId: null, respondidas: [], historial: [], turnos: [], progreso: interrogatorio.progreso || 0 };
-        const fase2 = { ...inicial, examenesPendientes: true, version: inicial.version + 1,
+        const fase2 = { ...inicial, temasProvisionales, examenesPendientes: true, version: inicial.version + 1,
           estado: 'decidiendo' as const, preguntaId: null, preguntas: [], turnos: [], progreso: Math.min(95, inicial.progreso) };
         delete fase2.decision; delete fase2.resumenPaciente;
         fase2.ultimaRespuesta = { interrogatorioId, fase2Version: fase2.version, fase2Estado: 'decidiendo',
           questionId: null, guardado: true, examenesPendientes: true, progreso: fase2.progreso, finRonda: true };
         campos.fase2 = fase2; campos.progreso = fase2.progreso;
-        Object.assign(eliminar, { analisisFisiologicoIA: 1, recomendacionAutomatica: 1, alertaMedica: 1, preguntasSugeridasMedico: 1 });
+        Object.assign(eliminar, { analisisFisiologicoIA: 1, recomendacionAutomatica: 1, alertaMedica: 1, preguntasSugeridasMedico: 1, sintesisCaso: 1 });
       }
       if (preparacionActiva) eliminar.fase2Operacion = 1;
 

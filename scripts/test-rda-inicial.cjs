@@ -75,11 +75,13 @@ test('reanudar una entrevista previamente confirmada recupera el RDA faltante si
 test('listar al reabrir el interrogatorio recupera el borrador de una fase previamente confirmada', async () => {
   const db = storage(); const doc = { ...fuente(), createdAt: new Date() };
   const controller = load('src/controllers/paciente/interrogatorio/interrogatorioController.ts', {
+      '../../../models/Paraclinico': {},
     '../../../services/paciente/interrogatorio/interrogatorioService': { obtenerInterrogatoriosPaciente: async () => [doc] },
     '../../../utils/auditoriaHelper': {}, '../../../models/Interrogatorio': {}, '../../../models/Cita': {}, '../../../models/Paciente': {},
     '../../../utils/notificacionHelper': {}, '../../../services/ai/AIService': {}, '../../../services/ai/anamnesisOrchestratorService': {},
     '../../../services/ai/cuerpoConChatService': {}, '../../../services/ai/fase1Flow': { calcularProgresoFase1: () => ({ porcentaje: 100 }), actualizarParentescosFamiliares: estado => estado },
     '../../../services/paciente/registroRDAInicialService': { guardarRDAInicial: db.guardarRDAInicial },
+    '../../../services/paciente/conexionOrigen': load('src/services/paciente/conexionOrigen.ts'),
     '../fase2Controller': {},
     '../../../services/paciente/reinicioFase2Flow': {},
   });

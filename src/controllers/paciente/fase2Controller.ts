@@ -1,4 +1,5 @@
 import { randomUUID } from 'crypto';
+import { preliminaresActivas } from '../../config/sugerenciasPreliminares';
 import { prepararAnalisisHormonal } from '../../services/ai/hormonalFlow';
 import type { Response } from 'express';
 import { esAntecedentePersonal, leerSugerencia } from '../../services/ai/antecedentesCIE10';
@@ -132,7 +133,7 @@ export const responderFase2 = async (req: AuthRequest, res: Response): Promise<v
     } else if (accion === 'confirmar') {
       if (estado.estado !== 'resumen' || estado.decision?.accion !== 'generar_s37') throw new AppError('El Agent todavía no ha terminado el informe de esta entrevista.', 409);
       estado.estado = 'confirmada'; estado.progreso = 100; completada = true;
-      payload = { ...informacionResumen(estado), respuesta: '✅ ¡Listo! Tu médico recibirá y valorará toda esta información antes de tu consulta. Gracias por completar tu preconsulta.', finFase2: true };
+      payload = { ...informacionResumen(estado), respuesta: '✅ ¡Listo! Has confirmado el resumen de tu entrevista. Gracias por completar tu preconsulta.', finFase2: true };
       nuevos.push({ rol: 'usuario', texto: mensajeUsuario?.trim() || 'Sí, está correcto' });
     } else if (accion === 'aclarar') {
       if (!mensajeUsuario?.trim() || !['resumen', 'preguntando'].includes(estado.estado)) throw new AppError('Escribe la información que quieres agregar.', 400);
@@ -187,7 +188,9 @@ export const responderFase2 = async (req: AuthRequest, res: Response): Promise<v
       const q = estado.preguntas.find(p => p.id === estado.preguntaId);
       if (!q) throw new AppError('No se pudo recuperar la pregunta pendiente.', 503);
       if (esAntecedentePersonal(q.id) && valorRespuesta === undefined) throw new AppError('Escribe el antecedente en el formulario y pulsa Revisar respuesta para continuar.', 400);
-      const valorValidado = esAntecedentePersonal(q.id) && valorRespuesta !== undefined && !Array.isArray(valorRespuesta)
+      const familia = q.id === 's04_enfermedades_familia' && Array.isArray(valorRespuesta?.seleccion);
+      const tabla = q.type === 'symptom_table' && q.scale_type !== 'intensity' && Array.isArray(valorRespuesta?.nunca);
+      const valorValidado = familia ? valorRespuesta.seleccion : tabla ? valorRespuesta.valores : esAntecedentePersonal(q.id) && valorRespuesta !== undefined && !Array.isArray(valorRespuesta)
         ? leerSugerencia(valorRespuesta?.comprobante, { pacienteId, interrogatorioId: id, questionId: q.id, referencia: 'paciente', generacion: doc.fase2Generacion || 0 })
         : valorRespuesta;
       let resultado = validarRespuestaFase2(q, valorValidado);
@@ -200,8 +203,12 @@ export const responderFase2 = async (req: AuthRequest, res: Response): Promise<v
         aclaracion = interpretacion.aclaracion?.slice(0, 600) || '';
         urgente = interpretacion.alertaUrgente === true;
       }
+      if (familia && (!Array.isArray(valorRespuesta.parentescos) || valorRespuesta.parentescos.length !== valorValidado.length ||
+          valorRespuesta.parentescos.some((p: unknown) => typeof p !== 'string' || p.length > 80))) throw new AppError('Revisa los parentescos.', 400);
+      if (tabla && valorRespuesta.nunca.some((id: unknown) => !q.items?.some(i => i.id === id && valorValidado[i.id] === 0)))
+        throw new AppError('Revisa las frecuencias.', 400);
       if (resultado.valido) {
-        Object.assign(cambios, guardarRespuestaFase2(q, resultado.valor, r));
+        Object.assign(cambios, guardarRespuestaFase2(q, resultado.valor, r, familia ? valorRespuesta.parentescos : undefined, tabla ? valorRespuesta.nunca : undefined));
         estado.correccionesPendientes = estado.correccionesPendientes?.filter(id => id !== q.id);
         estado.respondidas = [...new Set([...estado.respondidas, ...Object.keys(cambios)])];
       }
@@ -221,7 +228,7 @@ export const responderFase2 = async (req: AuthRequest, res: Response): Promise<v
       nuevos.push({ rol: 'usuario', texto: mensajeUsuario.trim() });
     } else {
       if (estado.estado !== 'decidiendo') throw new AppError('La ronda actual aún tiene una pregunta pendiente.', 409);
-      const contexto = contextoClinicoFase2(r);
+      const contexto = { ...contextoClinicoFase2(r), ...(estado.temasProvisionales?.length && { archivosProvisionales: 'Solo orientaron preguntas. No atribuir resultados al paciente.' }) };
       const scores = calcularScores(r, index.sections);
       const sessionId = preparacionToken ? `fase2-${id}-prep-${preparacionToken}` : `fase2-${id}-g${generacionFase2(doc)}`;
       let decision;
@@ -232,6 +239,8 @@ export const responderFase2 = async (req: AuthRequest, res: Response): Promise<v
         tiempos.intentos++;
         const respuestaAgent = await medir('agenteMs', () => consultarSiguientePaso({ sintomaInicial: r.s03_sintoma_principal || 'Consulta de salud',
           seccionesCompletadas: [...new Set(catalogo.filter(q => estado.respondidas.includes(q.id) || q.items?.some(i => estado.respondidas.includes(i.id))).map(q => q.seccionId))],
+          temasLaboratorio: [...new Set<string>([...(estado.temasProvisionales || []),
+            ...(r.examenes_paraclinicos || []).flatMap((e:{temas?:string[]})=>e.temas || [])])],
           scores, medicacionActual: medicacionFase2(r), resumenRespuestas: JSON.stringify(contexto),
           preguntasContestadas: catalogo.flatMap(q => [...(respuestaGuardadaFase2(q, r) ? [q.id] : []), ...(q.items || []).filter(i =>
             typeof r[i.id] === 'number' && Number.isInteger(r[i.id]) && r[i.id] >= 0 && r[i.id] <= 3).map(i => i.id)]),
@@ -241,7 +250,9 @@ export const responderFase2 = async (req: AuthRequest, res: Response): Promise<v
             sessionId, abortSignal: cancelacion?.signal }));
         cancelacion?.signal.throwIfAborted();
         try { decision = validarDecisionFase2(respuestaAgent); }
-        catch (error: any) { errorDecision = error.message; continue; }
+        catch (error: any) { errorDecision = error.message;
+          console.warn('[Fase2] Validación fallida', intento + 1, errorDecision);
+          continue; }
         if (decision.accion !== 'entrevistar') { errorDecision = undefined; break; }
         try {
           preguntas = elegirPreguntasAgent(decision, catalogo, r);
@@ -251,6 +262,13 @@ export const responderFase2 = async (req: AuthRequest, res: Response): Promise<v
         } catch (error: any) { errorDecision = error.message; }
       }
       if (!decision || errorDecision) throw new AppError('El Agent no devolvió una ronda válida. Reintenta continuar.', 503);
+      // La presentación médica se guarda aparte del historial y del resumen para el paciente.
+      if (decision.accion === 'generar_s37') {
+        const { sintesisCaso, ...informe } = decision;
+        if (sintesisCaso) extras.sintesisCaso = sintesisCaso;
+        else eliminar.sintesisCaso = 1;
+        decision = informe;
+      }
       estado.decision = decision; estado.contextoRDA = JSON.stringify(contextoClinicoRDA(r)); estado.ronda++;
       estado.progreso = Math.min(95, Math.max(estado.progreso, Math.min(95, decision.progreso || 0)));
       if (decision.accion === 'entrevistar') {
@@ -268,9 +286,30 @@ export const responderFase2 = async (req: AuthRequest, res: Response): Promise<v
           ...decision.disfunciones_probables.slice(0, 5).map(d => `El informe propone valorar con tu médico: ${d.nombre}.`),
           'Estos aspectos requieren valoración médica; no representan diagnósticos confirmados.'];
         const informe = decision;
-        try { estado.resumenPaciente = await medir('resumenMs', () => resumirInformeFase2(informe, contextoClinicoFase2(r), cancelacion?.signal)); }
+        try { estado.resumenPaciente = await medir('resumenMs', () => resumirInformeFase2(informe, contexto, cancelacion?.signal)); }
         catch { console.warn('[Fase2] resumen legible pendiente; se conserva el informe del Agent'); }
         extras.analisisFisiologicoIA = decision.disfunciones_probables;
+        // Las filas de síntomas se puntúan sobre tres, incluso si el redactor usa diez.
+        const fatiga = r.s14_c_cansancio;
+        if (Number.isInteger(fatiga) && fatiga >= 0 && fatiga <= 3) {
+          const frecuencia = r.sintomasNunca?.includes('s14_c_cansancio') ? 'nunca'
+            : ['raro o excepcional', 'ocasional', 'frecuente', 'muy frecuente'][fatiga];
+          estado.resumenPaciente = estado.resumenPaciente.map(p => p.replace(
+            /\b(?:cansancio|fatiga)(?: generalizada| leve| al despertar| matinal| ocasional)*\s*[:(]?\s*\d+\s*(?:sobre|de|\/)\s*(?:10|3)\b\)?/gi,
+            () => `cansancio (frecuencia: ${frecuencia})`));
+        }
+        const desconocidos = contextoClinicoFase2(r).resultadosDesconocidos;
+        if (desconocidos?.length) {
+          // El estado de estas pruebas se presenta desde la respuesta estructurada.
+          const temas = [
+            ...(desconocidos.includes('vitamina D') ? [/vitamina D|25\(OH\)D/i] : []),
+            ...(desconocidos.includes('perfil lipídico') ? [/perfil lip[ií]dico|colesterol|triglicéridos|lipidograma/i] : [])
+          ];
+          estado.resumenPaciente = estado.resumenPaciente.map(p => p.split(/(?<=[.!?])\s+/)
+            .filter(oracion => !temas.some(t => t.test(oracion))).join(' ')).filter(Boolean);
+          estado.resumenPaciente.push('Indicaste que desconoces estos resultados: ' + desconocidos.join(' y ') + '.');
+        }
+        if (estado.temasProvisionales?.length) estado.resumenPaciente.push('Los archivos sin identificación suficiente solo orientaron las preguntas. Los resultados no se incorporaron como datos clínicos verificados.');
         extras.preguntasSugeridasMedico = decision.preguntas_medico;
         extras.recomendacionAutomatica = { semaforizacion: Object.values(scores.porSeccion), recomendacionesOTC: decision.disfunciones_probables.flatMap(d => d.productos || []),
           estiloVida: [], estrategiasFuncionales: decision.disfunciones_probables, llamadoAccion: decision.nota_medico || '', generadoEn: new Date() };
@@ -287,8 +326,16 @@ export const responderFase2 = async (req: AuthRequest, res: Response): Promise<v
     estado.ultimaRespuesta = payload;
     cancelacion?.signal.throwIfAborted();
     estado.turnos = [...estado.turnos, { id: requestId, respuesta: payload }].slice(-50);
-    if (estado.decision?.accion !== 'generar_s37') eliminar.preguntasSugeridasMedico = 1;
-    if (completada) Object.assign(extras, prepararAnalisisHormonal(doc, 'fase2', r, estado.version));
+    if (estado.decision?.accion !== 'generar_s37') Object.assign(eliminar, { preguntasSugeridasMedico: 1, sintesisCaso: 1 });
+    if (completada) {
+      Object.assign(extras, prepararAnalisisHormonal(doc, 'fase2', r, estado.version));
+      // Se encola en la misma escritura que confirma la entrevista, sin esperar a Bedrock.
+      if (Array.isArray(r.examenes_paraclinicos) && r.examenes_paraclinicos.some(e => e?.paraclinicoId)) {
+        extras.resumenesFase2 = { estado: 'pendiente', disponibleEn: new Date(), intentos: 0 };
+      } else eliminar.resumenesFase2 = 1;
+      // Mantener la revisión para el botón del médico sin crear trabajo para el procesador.
+      extras.sugerenciasFase2 = { revision: randomUUID(), estado: preliminaresActivas() ? 'pendiente' : 'solo_consulta', solicitadoEn: new Date(), intentos: 0 };
+    }
     for (const campo of Object.keys(extras)) delete eliminar[campo];
     const campos = Object.fromEntries(Object.entries(cambios).map(([k, v]) => [`respuestas.${k}`, v]));
     const guardado = await Interrogatorio.findOneAndUpdate({ _id: id, pacienteId, 'fase2Operacion.token': token, ...filtroVersion },

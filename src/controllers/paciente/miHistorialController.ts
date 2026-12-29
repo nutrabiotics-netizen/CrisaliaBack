@@ -2,6 +2,7 @@ import { Response } from 'express';
 import { AuthRequest } from '../../middleware/auth';
 import HistoriaClinica from '../../models/HistoriaClinica';
 import FormulaMedica from '../../models/FormulaMedica';
+import { firmarAdjuntosFase2 } from '../../utils/s3Documents';
 import Paraclinico from '../../models/Paraclinico';
 import Interrogatorio from '../../models/Interrogatorio';
 import Cita from '../../models/Cita';
@@ -31,7 +32,7 @@ export const obtenerMiHistorial = async (req: AuthRequest, res: Response): Promi
 
       Paraclinico.find({ pacienteId })
         .sort({ fecha: -1 })
-        .select('nombre tipo fecha urlArchivo tipoDocumento ocrEstado ocrValores revisadoPorMedico tamañoBytes')
+        .select('nombre tipo fecha urlArchivo tipoDocumento ocrEstado ocrValores revisadoPorMedico tamañoBytes estadoVerificacion +archivoFase2Key')
         .lean(),
 
       Interrogatorio.findOne({ pacienteId, estado: 'completado' })
@@ -47,6 +48,7 @@ export const obtenerMiHistorial = async (req: AuthRequest, res: Response): Promi
         .lean(),
     ]);
 
+    await firmarAdjuntosFase2(paraclinicos);
     res.json({
       success: true,
       data: {

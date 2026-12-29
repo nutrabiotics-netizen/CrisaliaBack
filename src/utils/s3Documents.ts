@@ -62,7 +62,7 @@ export async function uploadPDF(buffer: Buffer, key: string): Promise<string> {
 /**
  * Sube un archivo binario al bucket de documentos con el Content-Type indicado.
  */
-export async function uploadBinary(buffer: Buffer, key: string, contentType: string): Promise<string> {
+export async function uploadBinary(buffer: Buffer, key: string, contentType: string, privado = false): Promise<string> {
   if (!BUCKET) {
     throw new Error('AWS_S3_DOCUMENTS_BUCKET o AWS_CHIME_S3_BUCKET_ARN no configurado');
   }
@@ -70,6 +70,7 @@ export async function uploadBinary(buffer: Buffer, key: string, contentType: str
     Bucket: BUCKET,
     Key: key,
     Body: buffer,
+    ...(privado && { ServerSideEncryption: 'aws:kms' as const }),
     ContentType: contentType || 'application/octet-stream'
   }));
   return key;
@@ -148,13 +149,13 @@ export function prefixAlimentoEvaluacionParaPaciente(numeroDocumentoOPacienteId:
  * unhoistableHeaders evita que x-amz-checksum-mode aparezca en la URL,
  * lo que causaba 403 cuando el navegador cargaba la imagen directamente.
  */
-export async function getDocumentUrl(s3Key: string): Promise<string> {
+export async function getDocumentUrl(s3Key: string, expiresIn = 604800): Promise<string> {
   if (!BUCKET) {
     throw new Error('AWS_S3_DOCUMENTS_BUCKET o AWS_CHIME_S3_BUCKET_ARN no configurado');
   }
   const command = new GetObjectCommand({ Bucket: BUCKET, Key: s3Key });
   return getSignedUrl(s3Client, command, {
-    expiresIn: 604800,
+    expiresIn,
     unhoistableHeaders: new Set(['x-amz-checksum-mode']),
   });
 }
@@ -316,4 +317,13 @@ export async function getRecordingPlaybackUrl(grabacionUrl: string): Promise<str
 
   const command = new GetObjectCommand({ Bucket: bucket, Key: key });
   return getSignedUrl(recordingS3Client, command, { expiresIn: 604800 }); // 7 días
+}
+
+// La clave interna se selecciona solo en las listas autorizadas y nunca se entrega al cliente.
+export async function firmarAdjuntosFase2(docs: {archivoFase2Key?: string; urlArchivo?: string}[]) {
+  await Promise.all(docs.map(async d => {
+    const key = d.archivoFase2Key;
+    delete d.archivoFase2Key;
+    if (key) d.urlArchivo = await getDocumentUrl(key, 900);
+  }));
 }

@@ -16,6 +16,12 @@ export interface IParaclinico extends Document {
   urlArchivo: string; // URL firmada S3 u otra URL de descarga
   notasPaciente?: string;
   revisadoPorMedico: boolean; // Si el médico ya lo vio en la preconsulta/consulta
+  resumenMedico?: { huella: string; texto: string };
+  fase2Hash?: string;
+  estadoVerificacion?: 'pendiente' | 'verificado';
+  archivoFase2Key?: string;
+  interrogatoriosFase2?: mongoose.Types.ObjectId[];
+  lecturaFase2?: import('../services/paraclinicos/laboratorioFase2').Lectura;
   ocrTextoPlano?: string;
   ocrValores?: IParaclinicoOcrValor[];
   ocrEstado?: 'listo' | 'error' | 'omitido';
@@ -78,7 +84,7 @@ const ParaclinicoSchema = new Schema<IParaclinico>(
     },
     urlArchivo: {
       type: String,
-      required: true
+      required: function(this: IParaclinico) { return this.estadoVerificacion !== 'pendiente'; }
     },
     notasPaciente: {
       type: String,
@@ -88,6 +94,12 @@ const ParaclinicoSchema = new Schema<IParaclinico>(
       type: Boolean,
       default: false
     },
+    estadoVerificacion: { type: String, enum: ['pendiente','verificado'] },
+    archivoFase2Key: { type: String, select: false },
+    interrogatoriosFase2: { type: [{type: Schema.Types.ObjectId, ref: 'Interrogatorio'}], default: undefined, select: false },
+    resumenMedico: { type: Schema.Types.Mixed, select: false },
+    fase2Hash: { type: String, select: false },
+    lecturaFase2: { type: Schema.Types.Mixed, select: false },
     ocrTextoPlano: {
       type: String
     },
@@ -144,5 +156,9 @@ const ParaclinicoSchema = new Schema<IParaclinico>(
 
 // Índices
 ParaclinicoSchema.index({ pacienteId: 1, fecha: -1 });
+
+ParaclinicoSchema.index({ pacienteId: 1, fase2Hash: 1 }, {
+  unique: true, partialFilterExpression: { fase2Hash: { $type: 'string' } }
+});
 
 export default mongoose.model<IParaclinico>('Paraclinico', ParaclinicoSchema);

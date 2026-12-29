@@ -5,8 +5,11 @@ import { recomendarMedicamentosConsulta, INSTRUCCIONES_CONCENTRACION_RECOMENDACI
 import { invokeBedrockText } from '../../services/ai/bedrockTextService';
 import Interrogatorio from '../../models/Interrogatorio';
 import Paciente from '../../models/Paciente';
-import Cups2026 from '../../models/Cups2026';
+import { enriquecerLaboratorios } from '../../services/ai/laboratoriosSugeridos';
 import { cargarClasificadorProductos } from '../../services/ai/catalogoClasificacionService';
+import Cita from '../../models/Cita';
+import { borradorHistoricoVigente, entradaTerapeutica, filtroTrabajo, type RevisionTerapeutica } from '../../services/ai/sugerenciasTerapeuticas';
+import type { ResultadoClasificado } from '../../services/ai/clasificacionProductos';
 
 const MEDS_FALLBACK_SYSTEM = `Eres un asistente clínico de apoyo al médico. Basándote en el cuadro clínico, recomienda: medicamentos, suplementos/nutracéuticos, hábitos/alimentación y laboratorios/estudios.
 ${INSTRUCCIONES_CONCENTRACION_RECOMENDACIONES}
@@ -35,7 +38,8 @@ router.post(
       res.end();
       return res;
     };
-    const disconnected = () => { if (!res.writableEnded) abort.abort(); };
+    let guardarRevision: ((resultado?: ResultadoClasificado, codigoError?: RevisionTerapeutica['codigoError']) => Promise<boolean>) | undefined;
+    const disconnected = () => { if (!res.writableEnded && !guardarRevision) abort.abort(); };
     res.on('close', disconnected);
     let heartbeat: ReturnType<typeof setInterval> | undefined;
     if (streaming) {
@@ -49,10 +53,13 @@ router.post(
       heartbeat = setInterval(() => send({ type: 'heartbeat' }), 15000);
     }
     try {
-      const { pacienteId, transcripcion } = req.body as {
+      const { pacienteId, transcripcion, interrogatorioId, citaId, entregaId, revisionFase2 } = req.body as {
         citaId?: string;
         pacienteId?: string;
         transcripcion?: string;
+        interrogatorioId?: string;
+        entregaId?: string;
+        revisionFase2?: string;
       };
 
       // Construir contexto desde Interrogatorio del paciente
@@ -60,11 +67,24 @@ router.post(
         transcripcion: transcripcion?.trim(),
       };
 
+      if (interrogatorioId) {
+        if (![interrogatorioId, pacienteId, citaId].every(id => typeof id === 'string' && /^[a-f\d]{24}$/i.test(id))
+          || typeof entregaId !== 'string' || !/^[a-f\d-]{36}$/i.test(entregaId) || !req.userId
+          || !await Cita.exists({ _id: citaId, medicoId: req.userId, pacienteId })) {
+          throw new Error('No se pudo verificar la cita y la preconsulta.');
+        }
+      }
       if (pacienteId) {
         const [paciente, interrogatorio] = await Promise.all([
           Paciente.findById(pacienteId).lean(),
-          Interrogatorio.findOne({ pacienteId }).sort({ updatedAt: -1 }).lean(),
+          interrogatorioId
+            ? Interrogatorio.findOne({ _id: interrogatorioId, pacienteId }).select('+sugerenciasFase2').lean()
+            : Interrogatorio.findOne({ pacienteId }).sort({ updatedAt: -1 }).lean(),
         ]);
+        if (interrogatorioId && (!interrogatorio || interrogatorio.fase2Reinicio?.pendiente
+          || (revisionFase2 && interrogatorio.sugerenciasFase2?.revision !== revisionFase2))) {
+          throw new Error('La preconsulta ya no está disponible.');
+        }
 
         if (paciente) {
           const p = paciente as any;
@@ -75,7 +95,31 @@ router.post(
           }
         }
 
-        if (interrogatorio) {
+        if (interrogatorio?.sugerenciasFase2) {
+          if (interrogatorio.sugerenciasFase2.fechaInterrogatorioHistorico && !borradorHistoricoVigente(interrogatorio)) {
+            throw new Error('La entrevista histórica ya no está vigente.');
+          }
+          // Separar los datos de cada cita y conservar siempre el borrador original de fase 2.
+          // Al cambiar la entrevista o iniciar otra revisión dejan de ser válidas las escrituras anteriores.
+          const campo = `sugerenciasFase2.consultas.${citaId}`;
+          const filtro = { _id: interrogatorio._id, pacienteId, ...filtroTrabajo(interrogatorio) };
+          const inicio = { id: entregaId, estado: 'procesando', iniciadoEn: new Date() };
+          const reserva = await Interrogatorio.updateOne({ ...filtro, [campo + '.id']: { $ne: entregaId } },
+            { $set: { [campo]: inicio } }, { timestamps: false });
+          if (!reserva.matchedCount) throw new Error('La entrevista cambió antes de la revisión.');
+          guardarRevision = async (resultado, codigoError) => {
+            const cambio = await Interrogatorio.updateOne({ ...filtro, [campo + '.id']: entregaId, [campo + '.estado']: 'procesando' },
+              { $set: { [campo]: { ...inicio, estado: resultado ? 'completado' : 'error',
+                ...(resultado ? { generadoEn: new Date(), resultado } : { fallidoEn: new Date(), codigoError }) } } }, { timestamps: false });
+            return !!cambio.matchedCount;
+          };
+          const hallazgos = req.body?.seccionesValidadas;
+          const secciones = ['motivo_consulta', 'enfermedad_actual', 'antecedentes', 'revision_sistemas', 'examen_fisico']
+            .filter(k => typeof hallazgos?.[k] === 'string' && hallazgos[k].trim())
+            .map(k => k + ' = ' + hallazgos[k]);
+          inputAgent = { transcripcion: transcripcion?.trim(), seccionesValidadas: secciones.join('\n'),
+            entrevistaConfirmada: entradaTerapeutica(interrogatorio, 'revision') };
+        } else if (interrogatorio) {
           const i = interrogatorio as any;
           const hc = i.historiaClinica;
           if (hc?.motivoConsulta?.motivoPrincipal) inputAgent.motivoConsulta = hc.motivoConsulta.motivoPrincipal;
@@ -99,7 +143,7 @@ router.post(
         }
       }
 
-      if (!inputAgent.transcripcion && !inputAgent.motivoConsulta) {
+      if (!inputAgent.transcripcion && !inputAgent.motivoConsulta && !inputAgent.entrevistaConfirmada) {
         return complete({ medicamentos: [], suplementos: [], habitos: [], laboratorios: [] });
       }
 
@@ -108,7 +152,7 @@ router.post(
       let result: { medicamentos: any[]; suplementos: any[]; habitos: any[]; laboratorios: any[] };
       try {
         result = await recomendarMedicamentosConsulta({ ...inputAgent, timeoutMs: 600000,
-          ...(streaming ? { signal: abort.signal, onItem: (category, item) => {
+          ...(streaming ? { signal: abort.signal, onReset: () => send({ type: 'reset' }), onItem: (category, item) => {
             const entrega = category === 'medicamentos' || category === 'suplementos'
               ? clasificador.clasificar(item) : { category, item };
             // Las pestañas anteriores no conocen esta categoría adicional.
@@ -122,7 +166,8 @@ router.post(
           } } : {}),
         });
       } catch (agentErr: any) {
-        if (abort.signal.aborted) throw agentErr;
+        // Una alternativa sin las verificaciones de las dos herramientas no sustituye al borrador.
+        if (abort.signal.aborted || guardarRevision) throw agentErr;
         // Retirar cualquier adelanto antes de usar la respuesta alternativa existente.
         if (streaming) send({ type: 'reset' });
         console.warn('[RecomendacionIA] Agent falló, usando Claude directo como fallback:', agentErr.message);
@@ -151,37 +196,27 @@ router.post(
           result = { medicamentos: [], suplementos: [], habitos: [], laboratorios: [] };
         }
       }
-      // Enriquecer laboratorios con código CUPS desde la BD
-      const laboratoriosEnriquecidos = await Promise.all(
-        (result.laboratorios || []).map(async (lab: any) => {
-          if (lab.codigoCups) return lab;
-          if (!lab.nombre) return lab;
-          try {
-            const palabras = lab.nombre.replace(/[^\w\sáéíóúñ]/gi, '').trim()
-              .split(/\s+/).filter((w: string) => w.length > 3).slice(0, 3);
-            if (!palabras.length) return lab;
-            const regex = new RegExp(palabras.join('.*'), 'i');
-            const cups = await Cups2026.findOne({ nombre: { $regex: regex } }).lean();
-            if (cups) return { ...lab, codigoCups: (cups as any).codigo, nombre: (cups as any).nombre };
-          } catch { /* ignorar */ }
-          return lab;
-        })
-      );
-
-      const clasificado = clasificador.resultado({ ...result, laboratorios: laboratoriosEnriquecidos });
+      const clasificado = clasificador.resultado(await enriquecerLaboratorios(result));
+      if (guardarRevision && !await guardarRevision(clasificado)) throw new Error('Revisión sustituida o entrevista reiniciada.');
       console.log('[RecomendacionIA] categorias verificadas', {
         medicamentos: clasificado.medicamentos.length, suplementos: clasificado.suplementos.length,
         pendientes: clasificado.pendientesClasificacion?.length || 0,
       });
       return complete(clasificado);
     } catch (err: any) {
-      console.error('[RecomendacionIA] error:', err.message);
+      const codigoError: RevisionTerapeutica['codigoError'] =
+        ['FORMATO_INVALIDO', 'RESPUESTA_INCOMPLETA', 'EVALUACION_INCOMPLETA'].includes(err?.codigoError)
+          ? err.codigoError : 'ERROR_REVISION';
+      if (guardarRevision) await guardarRevision(undefined, codigoError)
+        .catch(() => console.warn('[RecomendacionIA] no se pudo actualizar el estado de revisión'));
+      console.error('[RecomendacionIA] error:', { codigoError, ms: Date.now() - started, firstItemMs, itemCount });
+      const message = 'No se pudieron completar las sugerencias. Vuelve a intentarlo.';
       if (streaming) {
-        send({ type: 'error', message: 'No se pudieron completar las sugerencias. Vuelve a intentarlo.' });
+        send({ type: 'error', codigoError, message });
         res.end();
         return res;
       }
-      return res.status(500).json({ error: err.message, medicamentos: [], suplementos: [], habitos: [], laboratorios: [] });
+      return res.status(500).json({ error: message, codigoError, medicamentos: [], suplementos: [], habitos: [], laboratorios: [] });
     } finally {
       if (heartbeat) clearInterval(heartbeat);
       res.off('close', disconnected);

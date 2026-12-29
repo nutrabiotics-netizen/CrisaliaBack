@@ -10,9 +10,10 @@ const clone = x => x === undefined ? undefined : structuredClone(x);
 function load(file, deps = {}, env = {}, source = fs.readFileSync(path.join(root, file), 'utf8')) {
   const module = { exports: {} };
   const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true } }).outputText;
-  vm.runInNewContext(code, { module, exports: module.exports, structuredClone, AbortSignal, AbortController, TextDecoder, TextEncoder, Date, setTimeout, clearTimeout,
+  vm.runInNewContext(code, { module, exports: module.exports, Buffer, structuredClone, AbortSignal, AbortController, TextDecoder, TextEncoder, Date, setTimeout, clearTimeout, setInterval, clearInterval,
     console: { log() {}, warn() {}, info() {}, error() {} }, process: { env, cwd: () => root },
     require: id => { if (Object.hasOwn(deps, id)) return deps[id];
+      if (id.endsWith('/config/sugerenciasPreliminares')) return load('src/config/sugerenciasPreliminares.ts', {}, env);
       if (id === './analisisConductaHC') return load('src/services/ai/analisisConductaHC.ts');
       if (id.endsWith('/hormonalFlow')) return load('src/services/ai/hormonalFlow.ts', { crypto: require('node:crypto') });
       if (file === 'src/controllers/paciente/interrogatorio/interrogatorioController.ts' && id === '../../../services/ai/anamnesisOrchestratorService') return { cargarSecciones: orchestrator.cargarSecciones };
@@ -50,6 +51,7 @@ function matches(o, query) {
 }
 function setPath(o,key,v) { const keys=key.split('.'); const last=keys.pop(); for (const k of keys) o=o[k] ??= {}; o[last]=clone(v); }
 function unsetPath(o,key) { const keys=key.split('.'); const last=keys.pop(); for (const k of keys) { if(!o[k]) return; o=o[k]; } delete o[last]; }
+const orientacion=load('src/services/paraclinicos/orientacionFase2.ts',{crypto:require('node:crypto')},{JWT_SECRET:'solo-test-orientacion'});
 function harness(options = {}) {
   let doc=clone(options.doc || { _id: 'a'.repeat(24), pacienteId: 'synthetic-patient', tipo: 'primera_vez', estado: 'en_proceso', progreso: 10,
     fase1: { confirmada: true }, respuestas: { s01_sexo: 'femenino', s03_sintoma_principal: 'Motivo sintético', historialChat: [],
@@ -87,7 +89,7 @@ function harness(options = {}) {
     '../../services/ai/fase2Interpreter': { redactarPreguntasFase2: async (preguntas,respuestas,signal) => {
       redactInputs.push(clone({preguntas,respuestas}));
       return options.redact ? options.redact(preguntas,respuestas,signal) : preguntas.map(q=>({id:q.id,texto:q.text}));
-    }, resumirInformeFase2: async () => { if(options.failSummary) throw Error('fallo'); return ['Resumen sintético basado en la entrevista', 'El médico revisará el informe del Agent']; }, interpretarRespuestaFase2: async input => {
+    }, resumirInformeFase2: async () => { if(options.failSummary) throw Error('fallo'); return options.resumenPrueba || ['Resumen sintético basado en la entrevista', 'El médico revisará el informe del Agent']; }, interpretarRespuestaFase2: async input => {
       interpretCalls++; interpretInputs.push(clone(input));
       return options.interpret ? options.interpret(input) : { respuestas: input.pregunta ? [{ id: input.pregunta.id, valor: input.mensaje }] : [] };
     } },
@@ -97,7 +99,7 @@ function harness(options = {}) {
       return clone(decisions[Math.min(agentCalls-1,decisions.length-1)]);
     } },
     '../../services/paciente/interrogatorio/interrogatorioService': { completarInterrogatorio: async () => {} },
-  });
+  },options.env||{});
   const rdaModel={find:q=>query(()=>matches(rdaRecord,q)?[rdaRecord]:[]),findOneAndUpdate:(q,update)=>query(()=>{
     if(failRDASync) throw Error('Fallo RDA sintético');
     options.beforeRDAUpdate?.(rdaRecord);
@@ -132,6 +134,7 @@ function harness(options = {}) {
     },
     async radar(body={},userId=options.userId||'synthetic-patient') {
       const c=load('src/controllers/paciente/interrogatorio/interrogatorioController.ts', {
+      '../../../models/Paraclinico': {},
         '../../../services/paciente/interrogatorio/interrogatorioService':{}, '../../../utils/auditoriaHelper':{}, '../../../models/Interrogatorio':model,
         '../../../services/ai/AIService':{}, '../../../services/ai/fase1Flow':{}, '../../../services/paciente/registroRDAInicialService':{}, '../fase2Controller':controller,
         '../../../services/paciente/reinicioFase2Flow':resetFlow,
@@ -144,6 +147,15 @@ function harness(options = {}) {
     },
     async ocr(body) {
       const c=load('src/controllers/paciente/interrogatorio/interrogatorioController.ts', {
+        '../../../services/paraclinicos/orientacionFase2': orientacion,
+        '../../../models/Paraclinico': {find(query){
+          assert.equal(query.pacienteId,doc.pacienteId);
+          assert.equal(query.ocrEstado,'listo');
+          return {select(){return this},lean:async()=>query._id.$in.filter(id=>id!=='f'.repeat(24)).map(_id=>({
+            _id,lecturaFase2:{valores:Array.from({length:40},(_,i)=>({nombre:i?'Indicador '+i:'Resultado sintético',valor:'1'})),
+              contexto:'Dato temprano',informe:'Conclusión escrita',tipoDocumento:'laboratorio'}
+          }))};
+        }},
         '../../../services/paciente/interrogatorio/interrogatorioService':{}, '../../../utils/auditoriaHelper':{}, '../../../models/Interrogatorio':model,
         '../../../services/ai/AIService':{}, '../../../services/ai/fase1Flow':{}, '../../../services/paciente/registroRDAInicialService':{}, '../fase2Controller':controller,
         '../../../services/paciente/reinicioFase2Flow':resetFlow,
@@ -160,8 +172,53 @@ function harness(options = {}) {
     },
   };
 }
-module.exports={ harness, seleccionar, informe, flow, sections, orchestrator, load, rdaFlow, resetFlow };
+module.exports={ orientacion, harness, seleccionar, informe, flow, sections, orchestrator, load, rdaFlow, resetFlow };
 if (require.main === module) {
+test('El resumen conserva incertidumbre de vitamina D y perfil lipídico aunque el modelo afirme ausencia',async()=>{
+  const doc=harness().doc;
+  Object.assign(doc.respuestas,{s29_nivel_vitamina_d:'no_se',s31_perfil_lipidico:['no_conozco']});
+  const h=harness({doc,decisions:[informe],resumenPrueba:['Estrés de 3/10. No se han realizado pruebas de vitamina D ni de colesterol.']});
+  assert.equal((await h.send()).statusCode,200);
+  const texto=h.doc.fase2.resumenPaciente.join(' ');
+  assert.match(texto,/3\/10/);
+  assert.match(texto,/desconoces estos resultados: vitamina D y perfil lipídico/);
+  assert.doesNotMatch(texto,/no se han realizado/i);
+});
+test('Fase 2 conserva escalas, nunca y parentescos y solo detalla cáncer familiar declarado',()=>{
+  const r={s11_nivel_estres:3};
+  const preguntas=()=>flow.catalogoFase2(sections,r);
+  const familia=preguntas().find(q=>q.id==='s04_enfermedades_familia');
+  const cancer=()=>preguntas().some(q=>q.id==='s04_cancer_tipo');
+  assert.equal(cancer(),false);
+  flow.guardarRespuestaFase2(familia,['hipertension'],r,['Madre']);
+  assert.equal(cancer(),false);
+  assert.equal(r.s04_parentescos[0].parentesco,'Madre');
+  flow.guardarRespuestaFase2(familia,['cancer'],r);
+  assert.equal(cancer(),true);
+  assert.equal(r.s04_parentescos[0].parentesco,null);
+  const q={type:'symptom_table'};
+  flow.guardarRespuestaFase2(q,{s15_sangrado_digestivo:0},r,undefined,['s15_sangrado_digestivo']);
+  const contexto=flow.contextoClinicoFase2(r);
+  assert.equal(contexto.sintomasNunca[0],'s15_sangrado_digestivo');
+  assert.match(contexto.escalaEstres,/^3\/10/);
+  flow.guardarRespuestaFase2(q,{s15_sangrado_digestivo:0},r);
+  assert.equal(r.sintomasNunca.length,0);
+});
+test('lectura sin identidad solo reorienta preguntas y no genera observaciones',async()=>{
+  const h=harness();await h.send({accion:'preparar'});
+  const t=orientacion.emitirOrientacion(h.doc.pacienteId,h.doc._id,0,['glucosa','energia']);
+  const req={paraclinicoIds:[],orientaciones:[t],reemplazarPreparacion:true};
+  assert.equal((await h.ocr({...req,orientaciones:[t+'x']})).statusCode,409);
+  assert.throws(()=>orientacion.recuperarOrientacion('otro',h.doc._id,0,t));
+  assert.throws(()=>orientacion.recuperarOrientacion(h.doc.pacienteId,h.doc._id,1,t));
+  const r=await h.ocr(req);
+  assert.equal(r.statusCode,200);
+  assert.equal(h.doc.respuestas.examenes_paraclinicos,undefined);
+  await h.send({accion:'continuar',version:r.body.data.fase2Version,questionId:null});
+  assert.deepEqual(h.agentInputs.at(-1).temasLaboratorio,['glucosa','energia']);
+  assert(!h.agentInputs.at(-1).resumenRespuestas.includes('temasProvisionales'));
+});
+
 test('preparar anticipa el Agent, conserva la subida al recargar y reutiliza su decisión sin otra llamada', async () => {
   const h=harness();await h.send({accion:'preparar'});
   assert.equal(h.agentCalls,1);assert.equal(h.last.examenesPendientes,true);assert.equal(h.doc.fase2.historial.length,0);
@@ -173,7 +230,7 @@ test('preparar anticipa el Agent, conserva la subida al recargar y reutiliza su 
 test('resultados nuevos invalidan la preparación y el Agent reevalúa con OCR antes de continuar', async () => {
   const h=harness({decisions:[informe,seleccionar('s11_nivel_estres')]});await h.send({accion:'preparar'});
   const anterior=h.last.fase2Version;
-  const body={paraclinicos:[{nombre:'Prueba',ocrValores:[{nombre:'Resultado sintético',valor:'1'}]}]};
+  const body={paraclinicoIds:['1'.repeat(24)]};
   const r=await h.ocr(body);assert.equal(r.statusCode,200);assert.equal(r.body.data.fase2Version,anterior+1);
   assert.equal(h.doc.analisisFisiologicoIA,undefined);assert.equal(h.doc.fase2.decision,undefined);
   assert.equal(h.doc.preguntasSugeridasMedico,undefined);
@@ -189,7 +246,7 @@ test('OCR cancela la preparación sin esperarla: nuevas preguntas e informe usan
   const pendiente=h.send({accion:'preparar'});
   pendiente.then(()=>{termino=true;});
   while (!h.agentCalls) await new Promise(r=>setTimeout(r,1));
-  const r=await h.ocr({paraclinicos:[{nombre:'Prueba',ocrValores:[{nombre:'Dato',valor:'1'}]}]});assert.equal(r.statusCode,200);
+  const r=await h.ocr({paraclinicoIds:['1'.repeat(24)]});assert.equal(r.statusCode,200);
   assert.equal(h.agentOptions[0].abortSignal.aborted,true);assert.equal(termino,false);
   await h.send({accion:'continuar',version:r.body.data.fase2Version,questionId:null});
   assert.equal(termino,false);assert.equal(h.last.questionId,'s06_toma_medicamentos');assert(h.agentInputs[1].resumenRespuestas.includes('Dato'));
@@ -200,7 +257,7 @@ test('OCR cancela la preparación sin esperarla: nuevas preguntas e informe usan
   assert.equal(h.doc.fase2.version,version);assert.equal(h.doc.fase2.decision.accion,'generar_s37');
 });
 test('OCR llegado antes de la reserva inicial establece una versión que impide preparar con contexto viejo', async () => {
-  const h=harness();const r=await h.ocr({reemplazarPreparacion:true,paraclinicos:[{nombre:'Prueba',ocrValores:[{nombre:'Dato temprano',valor:'1'}]}]});
+  const h=harness();const r=await h.ocr({reemplazarPreparacion:true,paraclinicoIds:['1'.repeat(24)]});
   assert.equal(r.statusCode,200);assert.equal(h.doc.fase2.estado,'decidiendo');
   assert.equal((await h.send({accion:'preparar',version:undefined})).statusCode,409);assert.equal(h.agentCalls,0);
   await h.send({accion:'continuar',version:r.body.data.fase2Version,questionId:null});assert.equal(h.agentCalls,1);assert(h.agentInputs[0].resumenRespuestas.includes('Dato temprano'));
@@ -208,8 +265,16 @@ test('OCR llegado antes de la reserva inicial establece una versión que impide 
 test('los resultados no cancelan una ronda normal que ya está decidiendo con las respuestas del paciente', async () => {
   let resolver;const agent=new Promise(r=>{resolver=r;});const h=harness({agent:()=>agent});const pendiente=h.send();
   while(!h.agentCalls) await new Promise(r=>setTimeout(r,1));
-  const r=await h.ocr({paraclinicos:[{nombre:'Prueba',ocrValores:[{nombre:'Dato',valor:'1'}]}]});assert.equal(r.statusCode,409);
+  const r=await h.ocr({paraclinicoIds:['1'.repeat(24)]});assert.equal(r.statusCode,409);
   resolver(seleccionar('s11_nivel_estres'));assert.equal((await pendiente).statusCode,200);
+});
+test('la generación anticipada solo se encola con activación explícita',async()=>{
+  for(const [valor,esperado] of [['true','pendiente'],['false','solo_consulta'],['0','solo_consulta']]){
+    const h=harness({env:{SUGERENCIAS_PRELIMINARES_FASE2:valor},decisions:[seleccionar('s11_nivel_estres'),informe]});
+    await h.send();await h.send({mensajeUsuario:'5',valorRespuesta:5});await h.send({accion:'continuar'});
+    await h.send({accion:'confirmar',mensajeUsuario:'Sí'});
+    assert.equal(h.doc.sugerenciasFase2.estado,esperado);
+  }
 });
 test('el Agent elige preguntas y puede pedir otra ronda después de respuestas válidas', async () => {
   const h=harness({ decisions:[seleccionar('s11_nivel_estres'), seleccionar('s06_toma_medicamentos'), informe] });
@@ -219,7 +284,13 @@ test('el Agent elige preguntas y puede pedir otra ronda después de respuestas v
   await h.send({ mensajeUsuario:'No', valorRespuesta:'no' }); await h.send({ accion:'continuar' });
   assert.equal(h.last.fase2Estado,'resumen'); assert.equal(h.last.progreso,99);
   assert.equal(h.doc.estado,'en_proceso'); assert.equal(h.doc.fase2.decision.accion,'generar_s37');
+  assert.equal(h.doc.sugerenciasFase2,undefined);
   await h.send({ accion:'confirmar', mensajeUsuario:'Sí' }); assert.equal(h.doc.estado,'completado'); assert.equal(h.last.progreso,100);
+  const inicial=structuredClone(h.doc.sugerenciasFase2);
+  assert.equal(inicial.estado,'solo_consulta'); assert.equal(inicial.intentos,0); assert.ok(inicial.revision);
+  assert.equal(h.last.sugerenciasFase2,undefined);
+  await h.send({ accion:'confirmar', mensajeUsuario:'Sí' });
+  assert.deepEqual(structuredClone(h.doc.sugerenciasFase2),inicial);
 });
 test('el Agent puede generar el informe sin exigir preguntas ni todas las secciones', async () => {
   const h=harness({ decisions:[informe] }); await h.send();
@@ -228,12 +299,15 @@ test('el Agent puede generar el informe sin exigir preguntas ni todas las seccio
 
 test('la síntesis guarda las preguntas del MD y las conserva al confirmar y consultar la anamnesis', async () => {
   const doc=harness().doc;doc.observacionesIA=['Incoherencia previa'];
-  const h=harness({doc,decisions:[informe]});await h.send();
+  const sintesisCaso = {version:1,titulo:'Prueba',resumen:'Ejemplo',etiquetas:[],
+    gruposPreguntas:[{titulo:'Rutina',descripcion:'Actividad',preguntas:informe.preguntas_medico}]};
+  const h=harness({doc,decisions:[{...informe,sintesisCaso}]});await h.send();
   assert.deepEqual(h.doc.preguntasSugeridasMedico,informe.preguntas_medico);
   await h.send({accion:'confirmar',mensajeUsuario:'Sí'});
   assert.deepEqual(h.doc.preguntasSugeridasMedico,informe.preguntas_medico);
   assert.deepEqual(h.doc.observacionesIA,['Incoherencia previa']);
   const controller=load('src/controllers/medico/anamnesis/anamnesisController.ts',{
+    '../../../services/ai/sugerenciasTerapeuticas':{},
     mongoose:{Types:{ObjectId:class{constructor(id){return id;}}}},
     '../../../models/Cita':{findOne:()=>({select(){return this;},lean:async()=>({_id:'cita'})})},
     '../../../models/CompartirHistorial':{findOne:()=>({select(){return this;},lean:async()=>null})},
@@ -245,6 +319,7 @@ test('la síntesis guarda las preguntas del MD y las conserva al confirmar y con
   const res={statusCode:200,status(c){this.statusCode=c;return this;},json(body){this.body=clone(body);}};
   await controller.listarAnamnesisDelPaciente({userId:'medico',params:{pacienteId:doc.pacienteId}},res);
   assert.equal(res.statusCode,200);
+  assert.deepEqual(res.body.data.interrogatorios[0].sintesisCaso,sintesisCaso);
   assert.deepEqual(res.body.data.interrogatorios[0].preguntasSugeridasMedico,informe.preguntas_medico);
 });
 
@@ -382,6 +457,7 @@ test('síntesis enviada por cliente no sustituye el informe de una decisión del
 test('la ruta generar-sintesis solo recupera el informe guardado y rechaza uno del cliente', async () => {
   const h=harness();
   const controller=load('src/controllers/paciente/interrogatorio/interrogatorioController.ts', {
+      '../../../models/Paraclinico': {},
     '../../../services/paciente/interrogatorio/interrogatorioService':{}, '../../../utils/auditoriaHelper':{}, '../../../models/Interrogatorio':h.model,
     '../../../services/ai/AIService':{}, '../../../services/ai/fase1Flow':{}, '../../../services/paciente/registroRDAInicialService':{}, '../fase2Controller':{},
     '../../../services/paciente/reinicioFase2Flow':resetFlow,
@@ -414,13 +490,13 @@ test('el informe del Agent se conserva si falla la redacción del resumen y no s
   await h.send({accion:'reanudar'});assert.equal(h.agentCalls,1);assert(h.last.resumenItems.length);
 });
 test('OCR se guarda antes de consultar al Agent sin sustituir las demás respuestas', async () => {
-  const h=harness();const res=await h.ocr({paraclinicos:[{nombre:'archivo-sintetico.pdf',ocrValores:[{nombre:'Resultado sintético',valor:'1'}]}]});
+  const h=harness();const res=await h.ocr({paraclinicoIds:['1'.repeat(24)]});
   assert.equal(res.statusCode,200);await h.send();assert(h.agentInputs[0].resumenRespuestas.includes('Resultado sintético'));
   assert.equal(h.doc.respuestas.s03_sintoma_principal,'Motivo sintético');
 });
 test('OCR no puede alterar un informe preparado o una entrevista confirmada', async () => {
   const h=harness({decisions:[informe]});await h.send();
-  const result=await h.ocr({paraclinicos:[{nombre:'Archivo',ocrValores:[{nombre:'Valor',valor:'1'}]}]});
+  const result=await h.ocr({paraclinicoIds:['1'.repeat(24)]});
   assert.equal(result.statusCode,409);assert.equal(h.doc.respuestas.examenes_paraclinicos,undefined);
 });
 test('reserva vigente bloquea nuevas decisiones y reserva vencida puede recuperarse', async () => {
@@ -510,6 +586,7 @@ test('el cierre antiguo no permite marcar primera_vez completada sin informe con
 test('la ruta de completar controles conserva su flujo independiente de fase 2', async () => {
   let calls=0;const doc={...harness().doc,tipo:'control'};
   const controller=load('src/controllers/paciente/interrogatorio/interrogatorioController.ts', {
+      '../../../models/Paraclinico': {},
     '../../../services/paciente/interrogatorio/interrogatorioService':{completarInterrogatorio:async()=>{calls++;return {...doc,estado:'completado'};}},
     '../../../utils/auditoriaHelper':{},'../../../models/Interrogatorio':{findOne:()=>({lean:async()=>doc})},
     '../../../services/ai/AIService':{},'../../../services/ai/fase1Flow':{},'../../../services/paciente/registroRDAInicialService':{},'../fase2Controller':{},

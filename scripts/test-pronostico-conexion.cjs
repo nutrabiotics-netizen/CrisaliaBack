@@ -95,6 +95,7 @@ test('el endpoint usa el origen guardado, nunca el permiso que envía el cliente
     const calls = [], writes = [];
     const doc = { _id: 'entrevista-sintetica', conexionOrigen, respuestas: { s03_sintoma_principal: 'Dato sintético' } };
     const controller = load('src/controllers/paciente/interrogatorio/interrogatorioController.ts', {
+      '../../../models/Paraclinico': {},
       '../../../services/paciente/interrogatorio/interrogatorioService': {},
       '../../../utils/auditoriaHelper': {},
       '../../../models/Interrogatorio': { findOne: async () => doc, findOneAndUpdate: async (...args) => writes.push(args) },

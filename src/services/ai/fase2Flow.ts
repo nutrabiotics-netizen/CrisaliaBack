@@ -1,7 +1,7 @@
 import { normalizarRespuesta, PreguntaFase1, OpcionesRespondidas } from './fase1Flow';
 export { registrarOpcionesRespondidas } from './fase1Flow';
 import { contextoClinicoRDA } from '../paciente/preguntasRDAFlow';
-import type { AgentDecision, AgentDecisionEntrevistar } from './anamnesisAgentService';
+import type { SintesisCaso, AgentDecision, AgentDecisionEntrevistar } from './anamnesisAgentService';
 import { esAntecedentePersonal, esAntecedenteReferido } from './antecedentesCIE10';
 
 export interface PreguntaFase2 extends PreguntaFase1 {
@@ -12,6 +12,7 @@ export interface PreguntaFase2 extends PreguntaFase1 {
 }
 export interface EstadoFase2 {
   examenesPendientes?: boolean;
+  temasProvisionales?: string[];
   contextoRDA?: string;
   version: number;
   estado: 'preguntando' | 'decidiendo' | 'resumen' | 'confirmada' | 'alerta';
@@ -50,14 +51,21 @@ export function respuestaGuardadaFase2(q: PreguntaFase2, r: Record<string, any>)
   const valores = Object.fromEntries((q.items || []).map(i => [i.id, r[i.id]]));
   return validarRespuestaFase2(q, valores).valido;
 }
-export function guardarRespuestaFase2(q: PreguntaFase2, valor: any, r: Record<string, any>): Record<string, any> {
+export function guardarRespuestaFase2(q: PreguntaFase2, valor: any, r: Record<string, any>, parentescos?: string[], nunca: string[] = []): Record<string, any> {
   const cambio = q.type === 'symptom_table' ? valor : { [q.id]: valor };
+  if (q.id === 's04_enfermedades_familia') cambio.s04_parentescos = valor.map((enfermedad: string, i: number) =>
+    ({ enfermedad, parentesco: parentescos?.[i]?.trim() || null }));
+  if (q.type === 'symptom_table' && (nunca.length || r.sintomasNunca)) {
+    cambio.sintomasNunca = [...(r.sintomasNunca || []).filter((id: string) => !propia(valor, id)), ...new Set(nunca)];
+  }
   Object.assign(r, cambio); return cambio;
 }
 export function catalogoFase2(secciones: Record<string, any>, respuestas: Record<string, any>): PreguntaFase2[] {
   return Object.entries(secciones).filter(([id, s]) => !['s01', 's03', 's37'].includes(id) && !s.for_ai_only &&
     (!s.condition || respuestas[s.condition.field] === s.condition.value))
-    .flatMap(([id, s]) => (s.questions || []).filter((q: any) => ['text', 'single', 'checkbox', 'table', 'scale', 'symptom_table'].includes(q.type))
+    .flatMap(([id, s]) => (s.questions || []).filter((q: any) =>
+        (q.id !== 's04_cancer_tipo' || respuestas.s04_enfermedades_familia?.includes('cancer')) &&
+        ['text', 'single', 'checkbox', 'table', 'scale', 'symptom_table'].includes(q.type))
       .map((q: any) => ({ ...q, seccionId: id })));
 }
 export function elegirPreguntasAgent(decision: Pick<AgentDecisionEntrevistar, 'secciones' | 'id_pregunta'>, catalogo: PreguntaFase2[], r: Record<string, any>): PreguntaFase2[] {
@@ -139,12 +147,59 @@ export function presentarPreguntaFase2(q: PreguntaFase2): Record<string, any> {
     finRonda: false };
 }
 export function contextoClinicoFase2(r: Record<string, any>): Record<string, any> {
-  return { ...Object.fromEntries(Object.entries(r).filter(([id]) => !['s01_nombre', 's01_contacto_emergencia', 's01_nacimiento'].includes(id) &&
-    (/^s\d{2}_/.test(id) || id === 'examenes_paraclinicos' || id === 'zonasDolor' || id === 'aclaraciones_fase2'))), ...contextoClinicoRDA(r) };
+  const desconocidos = [
+    ...(r.s29_nivel_vitamina_d === 'no_se' ? ['vitamina D'] : []),
+    ...([r.s31_perfil_lipidico].flat().includes('no_conozco') ? ['perfil lipídico'] : [])
+  ];
+  return { ...(desconocidos.length && { resultadosDesconocidos: desconocidos,
+    interpretacion: 'Se desconoce el resultado. No se sabe si se tomó la prueba. No afirmar que está pendiente o no realizada.' }),
+    ...(typeof r.s11_nivel_estres === 'number' && { escalaEstres: r.s11_nivel_estres + '/10 (0 nada, 10 extremo)' }),
+    ...Object.fromEntries(Object.entries(r).filter(([id]) => !['s01_nombre', 's01_contacto_emergencia', 's01_nacimiento'].includes(id) &&
+    (/^s\d{2}_/.test(id) || id === 'examenes_paraclinicos' || id === 'zonasDolor' || id === 'sintomasNunca' || id === 'aclaraciones_fase2'))), ...contextoClinicoRDA(r) };
 }
 export function medicacionFase2(r: Record<string, any>) {
   return JSON.stringify({ declaradaEnFase1: r.s01_medicamentos_actuales ?? null, detalle: r.s06_detalle_tabla ?? r.s06_detalle ?? null });
 }
+function preguntaValida(p: unknown): p is string {
+  return typeof p === 'string' && p.trim().length <= 1000 && /^¿\s*\S[\s\S]*\?$/.test(p.trim());
+}
+
+// Nunca guardar directamente el objeto libre del agente ni arrastrar campos adicionales.
+function leerSintesisCaso(valor: unknown): SintesisCaso | undefined {
+  const s = valor as Partial<SintesisCaso> | null;
+  const texto = (v: unknown, max: number): v is string =>
+    typeof v === 'string' && !!v.trim() && v.trim().length <= max;
+  if (s?.version !== 1 || !texto(s.titulo, 120) || !texto(s.resumen, 600)
+    || !Array.isArray(s.etiquetas) || s.etiquetas.length > 5
+    || !Array.isArray(s.gruposPreguntas) || !s.gruposPreguntas.length || s.gruposPreguntas.length > 8) return;
+
+  const etiquetas: SintesisCaso['etiquetas'] = [];
+  for (const e of s.etiquetas) {
+    if (!texto(e?.tipo, 32) || !/^[a-z][a-z0-9_]*$/.test(e.tipo) || !texto(e.valor, 80)) return;
+    if (!etiquetas.some(item => item.valor.toLowerCase() === e.valor.trim().toLowerCase())) {
+      etiquetas.push({ tipo: e.tipo, valor: e.valor.trim() });
+    }
+  }
+  const gruposPreguntas: SintesisCaso['gruposPreguntas'] = [];
+  const vistas = new Set<string>();
+  let total = 0;
+  for (const grupo of s.gruposPreguntas) {
+    if (!texto(grupo?.titulo, 80) || !texto(grupo.descripcion, 240)
+      || !Array.isArray(grupo.preguntas) || !grupo.preguntas.length) return;
+    total += grupo.preguntas.length;
+    if (total > 8 || !grupo.preguntas.every(preguntaValida)) return;
+    const titulo = grupo.titulo.trim();
+    if (gruposPreguntas.some(g => g.titulo.toLowerCase() === titulo.toLowerCase())) return;
+    const preguntas = grupo.preguntas.map(p => p.trim()).filter(p => {
+      if (vistas.has(p)) return false;
+      vistas.add(p);
+      return true;
+    });
+    if (preguntas.length) gruposPreguntas.push({ titulo, descripcion: grupo.descripcion.trim(), preguntas });
+  }
+  return { version: 1, titulo: s.titulo.trim(), resumen: s.resumen.trim(), etiquetas, gruposPreguntas };
+}
+
 export function validarDecisionFase2(d: any): AgentDecision {
   if (!d || !['entrevistar', 'generar_s37', 'alerta_medica'].includes(d.accion)) throw Error('Decisión incompleta del Agent');
   if (d.progreso !== undefined && (typeof d.progreso !== 'number' || !Number.isFinite(d.progreso))) throw Error('Progreso inválido del Agent');
@@ -153,12 +208,16 @@ export function validarDecisionFase2(d: any): AgentDecision {
       !x || typeof x.nombre !== 'string' || !x.nombre.trim() ||
       (x.evidencia !== undefined && (!Array.isArray(x.evidencia) || x.evidencia.some((e: any) => typeof e !== 'string'))) ||
       (x.productos !== undefined && (!Array.isArray(x.productos) || x.productos.some((p: any) => typeof p !== 'string'))))) throw Error('Informe incompleto del Agent');
-    if (!Array.isArray(d.preguntas_medico) || d.preguntas_medico.length < 1 || d.preguntas_medico.length > 8 ||
-      d.preguntas_medico.some((p: unknown) => typeof p !== 'string' || p.trim().length > 1000 || !/^¿\s*\S[\s\S]*\?$/.test(p.trim()))) {
-      throw Error('El informe generar_s37 debe incluir preguntas_medico: entre 1 y 8 preguntas para el MD, entre ¿ y ?, de máximo 1000 caracteres');
+    const { sintesisCaso: entrada, ...informe } = d;
+    const sintesisCaso = leerSintesisCaso(entrada);
+    // Una presentación incompleta no debe bloquear una entrevista con preguntas válidas.
+    const lista = sintesisCaso?.gruposPreguntas.flatMap(g => g.preguntas) ?? d.preguntas_medico
+      ?? (Array.isArray(entrada?.gruposPreguntas) ? entrada.gruposPreguntas.flatMap((g: any) => g?.preguntas) : []);
+    if (!Array.isArray(lista) || lista.length < 1 || lista.length > 8 || !lista.every(preguntaValida)) {
+      throw Error('El informe generar_s37 debe incluir preguntas_medico en sintesisCaso.gruposPreguntas: entre 1 y 8 preguntas para el MD, entre ¿ y ?, de máximo 1000 caracteres');
     }
-    const preguntasMedico = [...new Set<string>(d.preguntas_medico.map((p: string) => p.trim()))];
-    return { ...d, preguntas_medico: preguntasMedico,
+    const preguntasMedico = [...new Set<string>(lista.map((p: string) => p.trim()))];
+    return { ...informe, ...(sintesisCaso && { sintesisCaso }), preguntas_medico: preguntasMedico,
       disfunciones_probables: d.disfunciones_probables.map((x: any) => ({ ...x, productos: x.productos || [] })) };
   }
   if (d.accion === 'alerta_medica' && (typeof d.motivo !== 'string' || !d.motivo.trim() || typeof d.instruccion !== 'string')) throw Error('Alerta incompleta del Agent');

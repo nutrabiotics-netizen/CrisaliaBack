@@ -2,6 +2,7 @@ import { Router } from 'express';
 import {
   listarAnamnesisDelPaciente,
   obtenerAnamnesisDetalle,
+  obtenerSugerenciasTerapeuticas,
   guardarNotasMedico,
   editarNotaMedico,
   eliminarNotaMedico,
@@ -16,6 +17,7 @@ const router = Router();
 
 router.get('/paciente/:pacienteId', authenticate, authorize(UserRole.MEDICO), listarAnamnesisDelPaciente);
 router.get('/:interrogatorioId', authenticate, authorize(UserRole.MEDICO), obtenerAnamnesisDetalle);
+router.get('/:interrogatorioId/sugerencias-terapeuticas', authenticate, authorize(UserRole.MEDICO), obtenerSugerenciasTerapeuticas);
 router.put('/:interrogatorioId/notas', authenticate, authorize(UserRole.MEDICO), guardarNotasMedico);
 router.put('/:interrogatorioId/notas/:notaId', authenticate, authorize(UserRole.MEDICO), editarNotaMedico);
 router.delete('/:interrogatorioId/notas/:notaId', authenticate, authorize(UserRole.MEDICO), eliminarNotaMedico);

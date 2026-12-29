@@ -26,6 +26,9 @@ const respuesta = {
 };
 let promptPrincipal;
 const servicio = load('src/services/ai/crisaliaAgentService.ts', {
+  crypto: require('node:crypto'),
+  '../paciente/conexionOrigen': {},
+  './recomendacionStream': load('src/services/ai/recomendacionStream.ts', {}),
   '@aws-sdk/client-bedrock-agent-runtime': {
     InvokeAgentCommand: class { constructor(input) { this.input = input; } },
     BedrockAgentRuntimeClient: class {
@@ -61,9 +64,15 @@ test('el fallback pide los mismos campos y la API conserva unidades compuestas y
     '../../types': { UserRole: { MEDICO: 'medico' } },
     '../../services/ai/crisaliaAgentService': { ...servicio, recomendarMedicamentosConsulta: async () => { throw Error('Fallo simulado'); } },
     '../../services/ai/bedrockTextService': { invokeBedrockText: async (_prompt, options) => { system = options.system; return JSON.stringify(respuesta); } },
-    '../../models/Interrogatorio': {}, '../../models/Paciente': {}, '../../models/Cups2026': {},
+    '../../models/Interrogatorio': {}, '../../models/Paciente': {}, '../../models/Cita': {},
+    '../../services/ai/sugerenciasTerapeuticas': {},
+    '../../services/ai/laboratoriosSugeridos': { enriquecerLaboratorios: async result => result },
+    '../../services/ai/catalogoClasificacionService': {
+      cargarClasificadorProductos: async () => ({ instrucciones: '', resultado: result => result }),
+    },
   });
   await handler({ body: { transcripcion: 'Transcripción sintética de prueba.' } }, {
+    on() {}, off() {},
     json(body) { result = body; return this; }, status(code) { throw Error('Estado inesperado: ' + code); },
   });
   validarFormato(system, 'Devuelve SOLO JSON');
