@@ -6,56 +6,27 @@ export class RevisionNecesaria extends Error {}
 interface Perfil { nombre: string; apellido: string; numeroDocumento?: string; sexoBiologico?: string }
 const normal = (s: string) => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().trim().replace(/\s+/g, ' ');
 const documento = (s: string) => normal(s).replace(/[.\s-]/g, '');
-const sexo = (s: string) => ({ m: 'masculino', f: 'femenino' } as Record<string,string>)[normal(s)] || normal(s);
 
-// No se infiere pertenencia por el nombre del archivo, la sesión o una coincidencia parcial.
+// El perfil solo ayuda a retirar identificadores, nunca condiciona la lectura.
 export function verificarInforme(texto: string, p: Perfil) {
-  const r = prepararInforme(texto,p);
-  if (!r.verificado) throw new RevisionNecesaria('Identificación incompleta.');
-  return r.contenido;
-}
-
-export function prepararInforme(texto: string, p: Perfil) {
-  const fallo = () => new RevisionNecesaria('No pudimos cotejar nombre, apellidos, documento y sexo con tu perfil. Revisa el informe o aporta una copia legible.');
-  const nombre = normal(p.nombre), apellido = normal(p.apellido), id = documento(p.numeroDocumento || '');
-
-  let nombres = false, apellidos = false, identificacion = false, sexoOk = false;
-  const lineas: string[] = [];
-  for (const raw of texto.split(/\r?\n/)) {
-    const linea = normal(raw);
-    const m = linea.match(/^(nombre(?:s)?(?: del paciente| y apellidos)?|paciente|apellidos?|(?:tipo y )?(?:numero de )?(?:documento(?: de identidad)?|identificacion|cedula|cc|ti)|sexo(?: biologico)?)\s*[:#-]\s*(.+)$/);
-    if (m) {
-      const [, campo, valor] = m;
-      if (/^sexo/.test(campo)) {
-        if (!p.sexoBiologico || sexo(valor) !== normal(p.sexoBiologico)) throw fallo();
-        sexoOk = true;
-      } else if (/^apellido/.test(campo)) {
-        if (valor !== apellido) throw fallo();
-        apellidos = true;
-      } else if (/^(nombre|paciente)/.test(campo)) {
-        if ([nombre + ' ' + apellido, apellido + ' ' + nombre].includes(valor.replace(/,\s*/g, ' '))) {
-          nombres = apellidos = true;
-        } else if (valor === nombre && /^nombres?$/.test(campo)) nombres = true;
-        else throw fallo();
-      } else {
-        if (documento(valor.replace(/^(cc|ce|ti|pa|ppt)\s+/, '')) !== id) throw fallo();
-        identificacion = true;
-      }
-      continue;
-    }
-    if (/^(telefono|tel|correo|direccion|email|historia clinica|fecha de nacimiento|celular|medico|firma|eps|contacto)\b/.test(linea)) continue;
-    if (linea.includes(nombre + ' ' + apellido) || (id && documento(linea).includes(id)) || /@/.test(linea)) continue;
-    if (linea) lineas.push(raw.trim());
-  }
-  const verificado = Boolean(nombre && apellido && id && nombres && apellidos && identificacion && sexoOk);
-  const contenido = lineas.join('\n');
-  if (!contenido || contenido.length > 40000) throw new RevisionNecesaria('No se puede procesar el informe completo. Adjunta un informe legible de menor extensión.');
-  if (!verificado) {
-    const {filas,ambiguas} = leerFilas(contenido);
-    if (!filas.length || ambiguas) throw fallo();
-    return {verificado,contenido:filas.map(f=>f.evidencia).join('\n')};
-  }
-  return {verificado,contenido};
+  const nombre = normal(p.nombre || ''), apellido = normal(p.apellido || ''), id = documento(p.numeroDocumento || '');
+  const lineas = texto.split(/\r?\n/).filter(raw => {
+    const l = normal(raw);
+    if (!l || /@|\b(?:paciente|documento|identificacion|cedula|firma|registro medico|c\.c\.)\s*[:#-]/.test(l) || /^(?:nombres?|paciente|apellidos?|(?:tipo y )?(?:numero de )?(?:documento|identificacion|cedula|c\.?c\.?|ti)|sexo|edad|telefono|tel|correo|direccion|email|historia clinica|fecha de nacimiento|celular|medico|firma|eps|contacto|responsable|sede|razon social|registro medico)\b/.test(l)) return false;
+    return !(nombre && apellido && (l.includes(nombre+' '+apellido) || l.includes(apellido+' '+nombre))) &&
+      !(id && documento(l).includes(id));
+  });
+  const limpio = lineas.join('\n').trim();
+  if (!limpio || limpio.length > 40000) throw new RevisionNecesaria('Adjunta un informe legible de menor extensión.');
+  const {filas, ambiguas} = leerFilas(limpio);
+  if (ambiguas) throw new RevisionNecesaria('Hay filas ambiguas. Revisa la legibilidad del informe.');
+  if (filas.length) return filas.map(f=>f.evidencia).join('\n');
+  // PDF de texto sin columnas. Evita enviar firmas y cabeceras sueltas.
+  const inicio = lineas.findIndex(l=>/^(?:ecograf[ií]a|radiograf[ií]a|resonancia|tomograf[ií]a|hallazgos|informe|impresi[oó]n|conclusi[oó]n|descripci[oó]n|t[eé]cnica|resultado|diagn[oó]stico)\b/i.test(l.trim()));
+  const resultado = /[<>≤≥]?\s*\d+(?:[.,]\d+)?\s*(?:%|[a-zµμ]+\/[a-zµμ]+|fl\b|pg\b|mmhg\b|segundos?\b|ng\b|mg\b)/i;
+  const contenido = lineas.filter((l,i)=> (inicio >= 0 && i >= inicio) || resultado.test(l)).join('\n').trim();
+  if (!contenido) throw new RevisionNecesaria('No se identificaron resultados legibles.');
+  return contenido;
 }
 
 const tipos = ['laboratorio','imagen_diagnostica','electrocardiograma','biopsia'] as const;

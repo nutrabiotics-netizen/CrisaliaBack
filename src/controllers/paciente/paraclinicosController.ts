@@ -6,8 +6,7 @@ import Cita from '../../models/Cita';
 import { AuthRequest } from '../../middleware/auth';
 import { uploadBinary, firmarAdjuntosFase2, buildParaclinicoKey, uploadBinaryAndGetPublicUrl } from '../../utils/s3Documents';
 import { createHash } from 'crypto';
-import { emitirOrientacion } from '../../services/paraclinicos/orientacionFase2';
-import { prepararInforme, analizarLaboratorio, RevisionNecesaria } from '../../services/paraclinicos/laboratorioFase2';
+import { verificarInforme, analizarLaboratorio, RevisionNecesaria } from '../../services/paraclinicos/laboratorioFase2';
 import { extraerParaclinicoOcr, leerInformeFase2 } from '../../services/paraclinicos/paraclinicoOcrService';
 import { crearNotificacionMedico } from '../../utils/notificacionHelper';
 
@@ -156,44 +155,20 @@ export const subirParaclinicoArchivo = async (req: AuthRequest, res: Response): 
         const fase2Hash = externo ? 'externo-' + hash : hash;
         const filtro = { pacienteId, fase2Hash };
         let doc = await Paraclinico.findOne(filtro).select('+lecturaFase2');
-        let ocr: Awaited<ReturnType<typeof leerInformeFase2>> | undefined;
-        let informe: ReturnType<typeof prepararInforme> | undefined;
-        if (!externo) {
-          try {
-            ocr = await leerInformeFase2(file.buffer, tipo);
-            informe = prepararInforme(ocr.texto, paciente);
-          } catch (error) {
-            // Si el OCR falla o los datos discrepan, conservar únicamente el adjunto.
-            if (!(error instanceof RevisionNecesaria)) console.warn('[Fase2] Archivo sin lectura automática');
-          }
-        }
         if (!doc) {
           const key = buildParaclinicoKey(String(pacienteId), fase2Hash, mime);
-          const base = { ...filtro, tipo, tamañoBytes:file.size, notasPaciente, interrogatoriosFase2:[entrevista], ocrEstado:'omitido' };
-          if (informe?.verificado && ocr) {
-            const urlArchivo = await uploadBinaryAndGetPublicUrl(file.buffer, key, mime);
-            doc = await Paraclinico.create({ ...base, nombre:nombreMostrado, urlArchivo,
-              estadoVerificacion:'verificado', ocrTextoPlano:ocr.texto, ocrMetodo:ocr.metodo });
-          } else {
-            await uploadBinary(file.buffer,key,mime,true);
-            doc = await Paraclinico.create({ ...base, nombre: (externo ? 'Referencia externa · ' : 'Por verificar · ') + nombreMostrado,
-              estadoVerificacion:'pendiente', archivoFase2Key:key });
-          }
+          await uploadBinary(file.buffer,key,mime,true);
+          doc = await Paraclinico.create({ ...filtro, tipo, tamañoBytes:file.size, notasPaciente,
+            interrogatoriosFase2:[entrevista], ocrEstado:'omitido', archivoFase2Key:key,
+            nombre: (externo ? 'Referencia externa · ' : '') + nombreMostrado,
+            estadoVerificacion: 'pendiente' });
         } else {
           await Paraclinico.updateOne({_id:doc._id,pacienteId},{$addToSet:{interrogatoriosFase2:entrevista}});
         }
-        if (!informe?.verificado || doc.estadoVerificacion === 'pendiente') {
-          let orientacion: string | undefined;
-          if (informe && !informe.verificado) {
-            try {
-              const lectura = await analizarLaboratorio(informe.contenido);
-              if (lectura.temas?.length) orientacion = emitirOrientacion(String(pacienteId),entrevista,generacion,lectura.temas);
-            } catch { console.warn('[Fase2] Adjunto guardado sin temas provisionales'); }
-          }
-          res.status(201).json({adjuntoId:doc._id,orientacion,estado:'pendiente'});
+        if (externo) {
+          res.status(201).json({adjuntoId:doc._id,estado:'pendiente'});
           return;
         }
-        const contenido = informe.contenido;
         const avisar = async (urgente:boolean) => {
           const cita = await Cita.findOne({ pacienteId, estado: { $in:['confirmada','en_espera','en_consulta','completada'] } })
             .sort({createdAt:-1}).select('medicoId').lean();
@@ -206,10 +181,17 @@ export const subirParaclinicoArchivo = async (req: AuthRequest, res: Response): 
           });
         };
         if (!doc.lecturaFase2) {
-          const bandera = /\b(?:valor|resultado|alerta)\s+cr[ií]tic[oa]\b/i.test(contenido);
+          const ocr = await leerInformeFase2(file.buffer, tipo);
+          const contenido = verificarInforme(ocr.texto, paciente);
+          const bandera = /\b(?:valor|resultado|alerta)\s+cr[ií]tic[oa]\b/i.test(ocr.texto);
           if (bandera) void avisar(true).catch(()=>console.warn('Aviso de laboratorio pendiente'));
           const lectura = await analizarLaboratorio(contenido);
           lectura.posibleCritico ||= bandera;
+          if (doc.estadoVerificacion === 'pendiente') {
+            doc.estadoVerificacion = 'aportado';
+            doc.nombre = nombreMostrado;
+          }
+          doc.ocrMetodo = ocr.metodo;
           doc.lecturaFase2 = lectura;
           doc.ocrValores = lectura.valores;
           doc.tipoDocumento = lectura.tipoDocumento;

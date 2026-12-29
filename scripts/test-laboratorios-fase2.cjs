@@ -19,16 +19,17 @@ async function pdf(text){
   d.text(text);d.end();await fin;
   return Buffer.concat(chunks);
 }
-test('PDF digital real, identidad exacta y exclusión de encabezado',async()=>{
+test('PDF digital real,  exclusión de encabezado',async()=>{
  const r=await ocr.leerInformeFase2(await pdf(texto),'pdf');
  assert.equal(r.metodo,'pdf-texto');
  const contenido=lab.verificarInforme(r.texto,perfil);
  assert(!/Perez|00000001|Paciente:/.test(contenido));
  assert(contenido.includes(fila));
 });
-test('rechaza documento ajeno, sexo ausente, apellidos parciales, páginas con identidad contradictoria y exceso de texto',()=>{
- for(const s of [texto.replace('00000001','00000002'),texto.replace('Sexo: F',''),texto.replace('Perez','Pere'),texto+'\nPaciente: Otra Persona',texto+'a'.repeat(40001)])
- assert.throws(()=>lab.verificarInforme(s,perfil),lab.RevisionNecesaria);
+test('elimina identificadores sin exigir coincidencia y limita el texto',()=>{
+ for(const s of [texto.replace('00000001','00000002'),texto.replace('Sexo: F',''),texto.replace('Perez','Pere'),texto+'\nPaciente: Otra Persona'])
+ assert.equal(lab.verificarInforme(s,perfil),lab.verificarInforme(texto,perfil));
+ assert.throws(()=>lab.verificarInforme(texto+'a'.repeat(40001),perfil),lab.RevisionNecesaria);
 });
 test('informe narrativo sin valores y sin inventar conclusiones',()=>{
  const informe='Conclusión: lectura de prueba.';
@@ -64,7 +65,7 @@ test('controlador de preconsulta, copia exacta, homónimos y reintento tras fall
  mock('utils/notificacionHelper',{});
  mock('utils/s3Documents',{buildParaclinicoKey:()=>'key',uploadBinary:async(b,k,m,privado)=>{assert.equal(privado,true);privados++},uploadBinaryAndGetPublicUrl:async()=>String(++uploads)});
  mock('models/Paraclinico',{updateOne:async()=>{},findOne:({fase2Hash})=>({select:async()=>docs.get(fase2Hash)}),
-   create:async d=>{const doc={...d,_id:String(uploads),save:async()=>{}};docs.set(d.fase2Hash,doc);return doc}});
+   create:async d=>{const doc={...d,_id:String(privados),save:async()=>{}};docs.set(d.fase2Hash,doc);return doc}});
  mock('services/paraclinicos/laboratorioFase2',{...lab,analizarLaboratorio:async s=>{
    llamadas++;assert(!s.includes('Perez'));if(falla)throw Error('timeout');return {...structuredClone(lectura),temas:['glucosa']};
  }});
@@ -77,34 +78,39 @@ test('controlador de preconsulta, copia exacta, homónimos y reintento tras fall
  const otro=await pdf(texto.replace('Perez','Otro'));
  assert.equal((await subir(otro,{interrogatorioId:'b'.repeat(24)})).code,409);
  assert.equal(privados,0);
- const pendiente=await subir(otro);
- assert.equal(pendiente.code,201);assert.equal(pendiente.body.estado,'pendiente');
- assert.equal(pendiente.body.orientacion,undefined);
+ const inicial=await subir(otro);
+ assert.equal(inicial.code,201);
  await subir(otro);assert.equal(privados,1);
  const adjunto=[...docs.values()][0];
- assert.equal(adjunto.archivoFase2Key,'key');assert.equal(adjunto.estadoVerificacion,'pendiente');
- assert.equal(adjunto.lecturaFase2,undefined);assert.equal(adjunto.ocrTextoPlano,undefined);
+ assert.equal(adjunto.archivoFase2Key,'key');assert.equal(adjunto.estadoVerificacion,'aportado');
+ assert.equal(adjunto.ocrEstado,'listo');assert.equal(adjunto.ocrTextoPlano,undefined);
  assert.deepEqual(adjunto.interrogatoriosFase2,['a'.repeat(24)]);
  const externo=await subir(await pdf(texto),{deOtraPersona:'true'});
  assert.equal(externo.body.estado,'pendiente');assert.equal(externo.body.orientacion,undefined);
- assert.equal(privados,2);assert.equal(llamadas,0);
+ assert.equal(privados,2);assert.equal(llamadas,1);
  assert.equal(uploads,0);
  const a=await pdf(texto),b=await pdf(texto+'\nOtro control');
  const r=await subir(a);assert.equal(r.code,201);assert.equal(r.body.ocrValores,undefined);
- assert.equal((await subir(a)).body._id,r.body._id);assert.equal(llamadas,1);
+ assert.equal((await subir(a)).body._id,r.body._id);assert.equal(llamadas,2);
  falla=true;assert.equal((await subir(b)).code,503);
  falla=false;assert.notEqual((await subir(b)).body._id,r.body._id);
- assert.equal(uploads,2);assert.equal(llamadas,3);
+ assert.equal(uploads,0);assert.equal(llamadas,4);
  const recorte=await subir(await pdf('Informe de laboratorio sin cabecera. Prueba de lectura de valores. Informe digital sintético con información de laboratorio para pruebas.\n'+fila));
- assert.equal(recorte.body.estado,'pendiente');assert.equal(recorte.body.orientacion,undefined);
- assert.equal(privados,3);assert.equal(llamadas,3);
+ assert.equal(recorte.code,201);assert.equal(recorte.body.orientacion,undefined);
+ assert.equal(privados,5);assert.equal(llamadas,5);
  const original=ocr.leerInformeFase2;
  ocr.leerInformeFase2=async()=>({texto:'Glucosa\t95\tmg/dL\t70\t100',metodo:'vision'});
  try {
    const tabla=await subir(Buffer.from('tabla de laboratorio'));
-   assert.equal(tabla.body.estado,'pendiente');assert(tabla.body.orientacion);
+   assert.equal(tabla.code,201);assert(tabla.body._id);
+   const guardado=[...docs.values()].at(-1);
+   delete guardado.lecturaFase2;
+   guardado.estadoVerificacion='pendiente';
+   const reintento=await subir(Buffer.from('tabla de laboratorio'));
+   assert.equal(reintento.body._id,tabla.body._id);
+   assert.equal(guardado.estadoVerificacion,'aportado');
  } finally {ocr.leerInformeFase2=original;}
- assert.equal(privados,4);assert.equal(llamadas,4);
+ assert.equal(privados,6);assert.equal(llamadas,7);
 });
 
 test('reconstruye por coordenadas, conserva asterisco, decimal y columnas desordenadas',async()=>{
@@ -113,9 +119,9 @@ test('reconstruye por coordenadas, conserva asterisco, decimal y columnas desord
  const t=ordenarLineas([c('12.0',.80,.195),c('16.0',.92,.195),c('Hemoglobina',.04),c('11.0',.58),c('g/dL',.68),c('*',.52),
    c('Otro',.04,.225),c('<5',.58,.225),c('mg/L',.68,.225)]);
  assert.equal(leerFilas(t).filas.length,2);
- const {contenido,verificado}=lab.prepararInforme('Firma Responsable\nPersona de prueba\n'+t,perfil);
- assert.equal(verificado,false);assert(!contenido.includes('Persona'));
- assert.throws(()=>lab.prepararInforme('Paciente: Alguien Diferente\n'+t,perfil));
+ const contenido=lab.verificarInforme('Firma Responsable\nPersona de prueba\n'+t,perfil);
+ assert(!contenido.includes('Persona'));
+ assert.equal(lab.verificarInforme('Paciente: Alguien Diferente\n'+t,perfil),contenido);
  const r=await lab.analizarLaboratorio(contenido,{send:async()=>({completion:[{chunk:{bytes:Buffer.from(JSON.stringify({
  temas:['energia','texto arbitrario'],pendientes:['ayuno'],posibleCritico:false,valores:[]}))}}]})});
  assert.deepEqual(r.temas,['energia']);

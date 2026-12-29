@@ -18,7 +18,7 @@ export interface IParaclinico extends Document {
   revisadoPorMedico: boolean; // Si el médico ya lo vio en la preconsulta/consulta
   resumenMedico?: { huella: string; texto: string };
   fase2Hash?: string;
-  estadoVerificacion?: 'pendiente' | 'verificado';
+  estadoVerificacion?: 'pendiente' | 'verificado' | 'aportado';
   archivoFase2Key?: string;
   interrogatoriosFase2?: mongoose.Types.ObjectId[];
   lecturaFase2?: import('../services/paraclinicos/laboratorioFase2').Lectura;
@@ -84,7 +84,7 @@ const ParaclinicoSchema = new Schema<IParaclinico>(
     },
     urlArchivo: {
       type: String,
-      required: function(this: IParaclinico) { return this.estadoVerificacion !== 'pendiente'; }
+      required: function(this: IParaclinico) { return this.estadoVerificacion !== 'pendiente' && this.estadoVerificacion !== 'aportado'; }
     },
     notasPaciente: {
       type: String,
@@ -94,7 +94,7 @@ const ParaclinicoSchema = new Schema<IParaclinico>(
       type: Boolean,
       default: false
     },
-    estadoVerificacion: { type: String, enum: ['pendiente','verificado'] },
+    estadoVerificacion: { type: String, enum: ['pendiente','verificado','aportado'] },
     archivoFase2Key: { type: String, select: false },
     interrogatoriosFase2: { type: [{type: Schema.Types.ObjectId, ref: 'Interrogatorio'}], default: undefined, select: false },
     resumenMedico: { type: Schema.Types.Mixed, select: false },
