@@ -87,7 +87,8 @@ export const listarSeguimiento = async (
     // Las tarjetas no usan ni el historial de citas completadas ni el recuento de historias.
     const [perfiles, citas, ultimas, historias, interrogatorios, laboratorios] = await Promise.all([
       Paciente.find({ _id: { $in: pacientesIds } })
-        .select(tarjetas ? 'nombre apellido fechaNacimiento' : 'nombre apellido email foto fechaNacimiento').lean(),
+        .select(vista === 'pacientes' ? 'nombre apellido fechaNacimiento numeroDocumento'
+          : tarjetas ? 'nombre apellido fechaNacimiento' : 'nombre apellido email foto fechaNacimiento').lean(),
       Cita.find({ ...filtro, fecha: { $gte: inicioDia },
         estado: { $in: ['pendiente', 'confirmada', 'en_espera', 'en_consulta'] } })
         .select('pacienteId fecha hora tipo modalidad estado').lean(),
