@@ -37,8 +37,12 @@ export const prellenadoHCConsulta = async (req: AuthRequest, res: Response): Pro
     };
     const responder = async (dato: any) => {
       const estado = await estadoGuardado(dato);
+      const diagnosticosParciales = estado === 'procesando' && Array.isArray(dato?.diagnosticosParciales) && dato.diagnosticosParciales.length > 0
+        ? { campos: { diagnosticos: dato.diagnosticosParciales }, revisionCie10: { sinCodigo: [], revisarRelacion: true } }
+        : {};
       res.status(estado === 'procesando' ? 202 : 200).json({ success: true, data: {
         estado, revision: dato?.iniciadoEn ? new Date(dato.iniciadoEn).toISOString() : undefined,
+        ...diagnosticosParciales,
         ...(estado === 'completado' ? { campos: dato.campos ?? {}, modelo: dato.modelo, camposAnteriores: dato.camposAnteriores } : {}),
         ...(estado === 'completado' && dato.revisionCie10 ? { revisionCie10: dato.revisionCie10 } : {}),
         ...(diagnosticosPendientes(dato) ? { campos: dato.campos, motivoReintento: 'diagnosticos' } : {}),
@@ -84,6 +88,8 @@ export const prellenadoHCConsulta = async (req: AuthRequest, res: Response): Pro
       const preguntas = preguntasParaPrellenado(respuestas, [...catalogo, ...(interrogatorio?.fase1?.preguntas ?? []), ...(interrogatorio?.fase2?.preguntas ?? [])]);
       const { revisionCie10, ...campos } = await generarPrellenadoHC({
         respuestas, preguntas, datosRDADeclarados: rda, ...contextoFuncionalHC(interrogatorio),
+      }, async (diagnosticosParciales) => {
+        await Cita.updateOne(filtroGeneracion, { $set: { 'prellenadoHCIA.diagnosticosParciales': diagnosticosParciales } });
       });
       if (camposFaltantesPrellenadoHC(campos, respuestas).length) throw new Error('PRELLENADO_INCOMPLETO');
       const resultado = { estado: 'completado', campos, camposAnteriores, revisionCie10, iniciadoEn, version: VERSION_PRELLENADO, modelo: MODELO_PRELLENADO_HC };

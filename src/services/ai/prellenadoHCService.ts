@@ -14,7 +14,7 @@ const client = new BedrockRuntimeClient({
   } : undefined,
 });
 
-export async function generarPrellenadoHC(datos: Record<string, any>): Promise<Record<string, any>> {
+export async function generarPrellenadoHC(datos: Record<string, any>, onDiagnosticosListos?: (diagnosticos: DiagnosticoPrellenado[]) => Promise<void>): Promise<Record<string, any>> {
   let input = JSON.stringify(datos);
   // El contexto secundario no debe desplazar respuestas ni impedir el prellenado.
   if (input.length > 250000 && (datos.sintesisFuncional || datos.pronosticoTratamiento)) {
@@ -69,6 +69,9 @@ export async function generarPrellenadoHC(datos: Record<string, any>): Promise<R
         pendientes: pendientes.length, sinCorrespondencia: resultado.sinCodigo.length });
     }
     pendientes.forEach(g => sinCodigo.add(g.concepto));
+    if (onDiagnosticosListos && diagnosticos.length > 0) {
+      await onDiagnosticosListos(diagnosticos).catch(() => {});
+    }
   } catch {
     revisar = true;
     console.warn('[PrellenadoHC] Diagnósticos pendientes de revisión manual', { intentos });
